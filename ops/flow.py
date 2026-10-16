@@ -1,6 +1,17 @@
-"""固定业务步骤目录；阶段说明仅使用已脱敏的受限元数据。"""
+"""旧业务步骤与历史展示兼容映射；新增普通日志无需在此登记。"""
 SCENARIOS = {'contract_extract': '合同信息提取', 'project_summary': '项目跟进总结', 'connection_test': '模型连接测试'}
 STEPS = {
+    'contract.simulation.started': ('business', 'simulation', '模拟保存开始', '开始模拟合同保存'),
+    'contract.simulation.master': ('business', 'simulation', '模拟主表写入', '模拟合同主表已写入，等待事务提交'),
+    'contract.simulation.terms': ('business', 'simulation', '模拟条款写入', '模拟合同条款已写入，等待事务提交'),
+    'contract.simulation.succeeded': ('business', 'simulation', '模拟保存成功', '模拟合同主从保存成功'),
+    'contract.simulation.failed': ('business', 'simulation', '模拟保存失败', '模拟合同保存失败，本次写入已回滚'),
+    'agent.run.started': ('business', 'agent', '助手开始处理', '助手开始本轮处理'),
+    'agent.run.succeeded': ('business', 'agent', '助手处理成功', '助手本轮处理成功'),
+    'agent.run.failed': ('business', 'agent', '助手处理失败', '助手本轮处理失败'),
+    'agent.tool.started': ('business', 'tool', '开始调用工具', '开始调用工具'),
+    'agent.tool.succeeded': ('business', 'tool', '工具调用成功', '工具调用成功'),
+    'agent.tool.failed': ('business', 'tool', '工具调用失败', '工具调用失败'),
     'analysis.started': ('business', 'accept', '受理分析', '分析流程开始'),
     'input.started': ('business', 'input', '整理资料', '正在整理分析资料'),
     'input.business_started': ('business', 'business_data', '读取业务资料', '正在读取授权业务资料'),
@@ -76,6 +87,8 @@ def describe(code, metadata):
             step, label = failed, labels[failed]
             message += '（' + label + '）'
     reason = ERROR_REASONS.get(metadata.get('error_code'))
+    if code.startswith('agent.tool.') and metadata.get('tool_name'):
+        message += '：' + metadata['tool_name']
     if reason and code in ('file.parse_failed', 'model.failed', 'task.finished', 'task.queue_failed', 'api.rejected'):
         message += '：' + reason
     return {'category': category, 'step': step, 'step_label': label, 'description': message}

@@ -40,13 +40,15 @@ pipeline {
     }
     stage('Test') {
       steps {
-        // 两套账号模型分别测试；容器不接生产数据库、Redis 或外部模型。
+        // 独立账号、旧模块替身、合同业务替身分别测试；不接生产或外部模型。
         sh '''
           set -eu
           docker run --rm --network none -e NEOPM_AI_ENV=ci "$AI_APP_IMAGE" \
             python manage.py test ops accounts --settings=config.test_settings --noinput
           docker run --rm --network none -e NEOPM_AI_ENV=ci "$AI_APP_IMAGE" \
             python manage.py test ai.tests --settings=ai.tests.settings --noinput
+          docker run --rm --network none -e NEOPM_AI_ENV=ci "$AI_APP_IMAGE" \
+            python manage.py test contract_tests --settings=config.contract_test_settings --noinput
           docker run --rm --network none -e NEOPM_AI_ENV=ci "$AI_APP_IMAGE" \
             python manage.py makemigrations --check --dry-run --settings=config.test_settings
         '''

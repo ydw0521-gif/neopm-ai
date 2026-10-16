@@ -71,7 +71,7 @@ def log_data(record, detail=False):
     result['metadata'] = metadata
     flow = describe(record.event_code, metadata)
     result.update({key: flow[key] for key in ('category', 'step', 'step_label')})
-    result['description'] = flow['description'] or record.message
+    result['description'] = record.message or flow['description']
     result['system'] = metadata.get('system', 'neopm-ai')
     result['service'] = metadata.get('service', '未标注服务')
     outgoing = (exchange or {}).get('request', {})

@@ -110,3 +110,75 @@ class CallAttempt(TenantRecord):
 
     class Meta:
         db_table = 'ai_call_attempt'
+
+
+class AgentConversation(TenantRecord):
+    """独立业务助手会话，正文与附件文字加密，运行租约防止并发覆盖。"""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner_id = models.PositiveBigIntegerField(db_index=True)
+    configuration = models.ForeignKey(ModelConfiguration, on_delete=models.PROTECT)
+    title = models.CharField(max_length=80, default='新对话')
+    encrypted_document = models.TextField(blank=True)
+    run_id = models.UUIDField(null=True, blank=True)
+    busy_until = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'ai_agent_conversation'
+        ordering = ['-updated_at']
+
+class ContractDraft(TenantRecord):
+    """AI 自有草稿；敏感表单内容加密，正式合同仍由业务系统保存。"""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner_id = models.PositiveBigIntegerField(db_index=True)
+    task = models.OneToOneField(AnalysisTask, on_delete=models.PROTECT, related_name='contract_draft')
+    target = models.CharField(max_length=100, default='contract')
+    project_id = models.PositiveBigIntegerField(null=True, blank=True)
+    revision = models.PositiveIntegerField(default=1)
+    status = models.CharField(max_length=20, default='draft', choices=[
+        ('draft', '待确认'), ('submitting', '等待业务保存结果'), ('saved', '已保存业务单据')])
+    encrypted_document = models.TextField()
+    # 保存结果只包含适配器审核过的单据 ID/类型，不保存任意服务响应。
+    business_record = models.JSONField(default=dict)
+
+    class Meta:
+        db_table = 'ai_contract_draft'
+
+
+class SimulationReference(TenantRecord):
+    """本地模拟基础资料，绝不使用原系统主键或业务数据。"""
+    owner_id = models.PositiveBigIntegerField(db_index=True)
+    kind = models.CharField(max_length=50)
+    name = models.CharField(max_length=200)
+    metadata = models.JSONField(default=dict)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        db_table = 'ai_simulation_reference'
+        constraints = [models.UniqueConstraint(fields=['tenant_id', 'owner_id', 'kind', 'name'], name='ai_sim_reference_scope')]
+
+
+class SimulationContract(TenantRecord):
+    """模拟合同主表：独立编号、固定提交和持久幂等。"""
+    owner_id = models.PositiveBigIntegerField(db_index=True)
+    project = models.ForeignKey(SimulationReference, on_delete=models.PROTECT)
+    number = models.CharField(max_length=80, null=True)
+    status = models.CharField(max_length=1, default='0')
+    idempotency_key = models.CharField(max_length=100)
+    payload_hash = models.CharField(max_length=64)
+    encrypted_document = models.TextField()
+
+    class Meta:
+        db_table = 'ai_simulation_contract'
+        constraints = [models.UniqueConstraint(fields=['tenant_id', 'idempotency_key'], name='ai_sim_contract_key'),
+                       models.UniqueConstraint(fields=['tenant_id', 'number'], name='ai_sim_contract_number')]
+
+
+class SimulationTerm(models.Model):
+    """模拟合同条款，与主表同一事务保存。"""
+    contract = models.ForeignKey(SimulationContract, on_delete=models.CASCADE, related_name='terms')
+    sequence = models.PositiveIntegerField()
+    encrypted_document = models.TextField()
+
+    class Meta:
+        db_table = 'ai_simulation_term'
+        constraints = [models.UniqueConstraint(fields=['contract', 'sequence'], name='ai_sim_term_sequence')]

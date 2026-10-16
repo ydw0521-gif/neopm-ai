@@ -208,3 +208,9 @@
 运行：`python manage.py test ops accounts --settings=config.test_settings`（59 项）、`python manage.py test ai.tests --settings=ai.tests.settings`（93 项）；两套测试使用各自账号模型设置，不混用 settings。
 
 前端 10 组集中日志联调在隔离数据库与受控 HTTP Loki 上通过；真实服务器检查脚本 `scripts/check_central_logs.py` 已提供但未执行。目标服务器仍需验证实际容器标签、Alloy/Loki 配置、应用日志采集、双向来源隔离、重启恢复与采集异常；不能用替身结果替代此验收。
+
+## 2026-10-16：上传合同自动填单后端
+
+contract_tests 使用 config.contract_test_settings，46项隔离用例通过；原 AI93项、账号/运维68项回归通过，合计207项。覆盖34字段与证据、缺失/改写/冲突、精确重名/相似/越权候选、用户编辑与清空/重置、金额口径及税率/多税率、整单确认和版本预览、防重复提交/业务主从事务/远端成功后超时、业务风险拒绝、正文不进草稿 HTTP 诊断、过期草稿清理及幂等关联保留。
+
+没有调用真实模型或原业务接口，没有验证真实 PostgreSQL 并发、Jenkins/Docker、OCR、身份交换或前端自动填单。测试业务表与适配器仅为替身。详见根 docs/CONTRACT_AUTOFILL_BACKEND.md。

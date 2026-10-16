@@ -14,9 +14,9 @@ def configure_logging(**kwargs):
 
 @worker_ready.connect
 def ready(**kwargs):
-    emit('worker.ready', source='worker')
+    emit('worker.ready', message='任务执行器已就绪', source='worker')
 
 
 @worker_shutdown.connect
 def stopping(**kwargs):
-    emit('worker.stopping', source='worker')
+    emit('worker.stopping', message='任务执行器正在停止', source='worker')

@@ -36,7 +36,9 @@ class RequestLogMiddleware:
             except Exception:
                 # 诊断采集异常不能影响业务返回，也不能回显原始正文。
                 pass
-            emit('http.completed', level='ERROR' if response.status_code >= 500 else 'WARNING' if response.status_code >= 400 else 'INFO',
-                 method=request.method, route=match.route if match and match.route else 'unmatched',
-                 http_status=response.status_code, duration_ms=int((time.monotonic() - started) * 1000), **diagnostics)
+            route = match.route if match and match.route else 'unmatched'
+            elapsed = int((time.monotonic() - started) * 1000)
+            emit('http.completed', message=f'{request.method} /{route.lstrip(chr(47))} → {response.status_code} · {elapsed} ms', level='ERROR' if response.status_code >= 500 else 'WARNING' if response.status_code >= 400 else 'INFO',
+                 method=request.method, route=route,
+                 http_status=response.status_code, duration_ms=elapsed, **diagnostics)
         return response

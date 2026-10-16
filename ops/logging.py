@@ -14,14 +14,16 @@ from django.apps import apps
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
-from .events import EVENTS, uuid_value
+from .events import CONTEXT, uuid_value
 from .flow import describe
 
 GUARD = threading.local()
 INTEGER_KEYS = {'configuration_id', 'duration_ms', 'input_tokens', 'output_tokens', 'source_count',
                 'file_count', 'context_chars', 'http_status', 'content_chars', 'reasoning_chars', 'removed',
                 'file_index', 'segment_count', 'recognized_count', 'review_count', 'retry_count'}
-TOKEN_KEYS = {'scenario', 'stage', 'status', 'error_code', 'finish_reason', 'method', 'failed_step'}
+TOKEN_KEYS = {'scenario', 'stage', 'status', 'error_code', 'finish_reason', 'method', 'failed_step',
+              'tool_name', 'tool_module', 'task_status'}
+UUID_KEYS = {'attempt_id', 'conversation_id', 'agent_run_id', 'tool_call_id', 'draft_id', 'attachment_id'}
 SOURCES = {'web', 'worker', 'model', 'system', 'maintenance'}
 
 
@@ -41,7 +43,7 @@ def metadata_values(values):
             result[key] = value
         elif key in TOKEN_KEYS and isinstance(value, str) and re.fullmatch(r'[a-zA-Z0-9_.-]{1,64}', value):
             result[key] = value
-        elif key == 'attempt_id' and uuid_value(value):
+        elif key in UUID_KEYS and uuid_value(value):
             result[key] = uuid_value(value)
         elif key == 'route' and isinstance(value, str) and re.fullmatch(r'[/a-zA-Z0-9_:<>.-]{1,200}', value):
             result[key] = value
@@ -68,10 +70,12 @@ def payload_for(record):
     """同一条记录在文件与数据库使用相同 UUID；未知框架文本不原样保存。"""
     if hasattr(record, '_ops_payload'):
         return record._ops_payload
-    code = getattr(record, 'ops_event', 'framework.event')
-    if code not in EVENTS:
-        code = 'framework.event'
-    context = getattr(record, 'ops_context', {})
+    # 自有模块可直接 logger.info/exception；第三方框架原文仍不自动采集。
+    application = record.name == 'neopm' or record.name.startswith(('neopm.', 'ai.', 'ops.', 'accounts.')) or record.name in ('ai', 'ops', 'accounts')
+    code = getattr(record, 'ops_event', 'application.log' if application else 'framework.event')
+    if not isinstance(code, str) or not re.fullmatch(r'[a-zA-Z0-9_.-]{1,80}', code):
+        code = 'application.log' if application else 'framework.event'
+    context = getattr(record, 'ops_context', CONTEXT.get() if application else {})
     source = context.get('source', 'worker' if record.name.startswith('celery') else 'system')
     metadata = metadata_values(getattr(record, 'ops_metadata', {}))
     # 来源身份由部署设置赋予，不能由请求参数伪造。
@@ -80,6 +84,24 @@ def payload_for(record):
     metadata.update(system=identity('OPS_SYSTEM_NAME', 'neopm-ai'),
         service=identity('OPS_SERVICE_NAME', 'ai-service'), environment=identity('OPS_ENVIRONMENT', 'local'),
         instance=identity('OPS_INSTANCE_ID', socket.gethostname()))
+    from .exchanges import capture_exchange
+    custom = application and (getattr(record, 'ops_message', False) or not hasattr(record, 'ops_event'))
+    message = ''
+    if custom:
+        # 同一次脱敏处理消息和字段，避免密钥藏在普通消息或字段值里。
+        fields = getattr(record, 'fields', {})
+        fields = fields if isinstance(fields, dict) else {}
+        safe = capture_exchange(error={'message': record.getMessage(), 'fields': fields,
+            'context': getattr(record, 'ops_metadata', {})}).get('error', {})
+        message = str(safe.get('message', '日志内容已截断'))[:240]
+        if fields:
+            metadata['fields'] = safe.get('fields', {})
+    if application:
+        try:
+            filename = str(Path(record.pathname).resolve().relative_to(Path(settings.BASE_DIR).resolve()))
+        except ValueError:
+            filename = Path(record.pathname).name
+        metadata.update(file=filename[:200], function=record.funcName[:80] if record.funcName else '', line=record.lineno)
     flow = describe(code, metadata)
     metadata.update({key: flow[key] for key in ('category', 'step', 'step_label')})
     exception_type, stack = getattr(record, 'ops_exception', None) or safe_stack(record.exc_info)
@@ -87,7 +109,7 @@ def payload_for(record):
         metadata['exception_type'] = exception_type
     payload = {'id': str(uuid.uuid4()), 'created_at': timezone.now().isoformat(),
         'level': 'CRITICAL' if record.levelno >= 50 else 'ERROR' if record.levelno >= 40 else 'WARNING' if record.levelno >= 30 else 'INFO',
-        'source': source if source in SOURCES else 'system', 'event_code': code, 'message': flow['description'] or EVENTS[code],
+        'source': source if source in SOURCES else 'system', 'event_code': code, 'message': message or flow['description'] or (str(record.getMessage())[:240] if application else '框架运行事件'),
         'tenant_id': context.get('tenant_id') if type(context.get('tenant_id')) is int and context['tenant_id'] > 0 else None,
         'actor_id': context.get('actor_id') if type(context.get('actor_id')) is int and context['actor_id'] > 0 else None,
         'request_id': uuid_value(context.get('request_id')), 'task_id': uuid_value(context.get('task_id')),

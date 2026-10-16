@@ -102,7 +102,7 @@ def response_content(body):
         finish_reason = choice.get('finish_reason')
     except (KeyError, IndexError, TypeError):
         raise AIError('invalid_response', '模型响应结构不兼容，无法读取最终答案。', 502, usage=usage) from None
-    emit('model.output', source='model', finish_reason=finish_reason or 'unknown',
+    emit('model.output', message='读取模型最终答案', source='model', finish_reason=finish_reason or 'unknown',
          content_chars=len(content) if isinstance(content, str) else 0,
          reasoning_chars=len(message.get('reasoning_content') or '') if isinstance(message.get('reasoning_content'), str) else 0, **usage)
     if finish_reason == 'length':
@@ -119,13 +119,54 @@ def response_content(body):
     return content, usage
 
 
-def complete(configuration, api_key, messages):
+def tool_response(body):
+    """解析 Agent 的工具调用轮次，普通分析仍使用严格文本解析。"""
+    raw = body.get('usage') if isinstance(body, dict) else None
+    usage = {target: (raw.get(source) if isinstance(raw, dict) and type(raw.get(source)) is int
+                       and 0 <= raw[source] <= 10 ** 12 else None)
+             for target, source in (('input_tokens', 'prompt_tokens'), ('output_tokens', 'completion_tokens'))}
+    try:
+        choice = body['choices'][0]
+        message = choice['message']
+        calls = message.get('tool_calls') or []
+        if choice.get('finish_reason') in ('length', 'content_filter', 'function_call'):
+            raise ValueError()
+        if message.get('role', 'assistant') != 'assistant' or not isinstance(calls, list) or len(calls) > 8:
+            raise ValueError()
+        seen = set()
+        for call in calls:
+            if (not isinstance(call, dict) or call.get('type') != 'function'
+                    or not isinstance(call.get('id'), str) or not 1 <= len(call['id']) <= 200
+                    or call['id'] in seen or not isinstance(call.get('function'), dict)
+                    or not isinstance(call['function'].get('name'), str)
+                    or not isinstance(call['function'].get('arguments'), str)
+                    or len(call['function']['arguments']) > 30000):
+                raise ValueError()
+            seen.add(call['id'])
+        content = message.get('content')
+        if content is not None and not isinstance(content, str):
+            raise ValueError()
+        if not calls and (not isinstance(content, str) or not content.strip()):
+            raise ValueError()
+        # 思考内容只在当前工具调用循环中续传，不作为回答或会话历史持久化。
+        return {'content': content, 'tool_calls': calls,
+                'reasoning_content': message.get('reasoning_content') if isinstance(message.get('reasoning_content'), str) else None}, usage
+    except (KeyError, IndexError, TypeError, ValueError):
+        raise AIError('invalid_agent_response', '模型未返回有效答案或工具调用，请检查模型是否支持工具调用及输出上限。', 502, usage=usage) from None
+
+
+def complete(configuration, api_key, messages, tools=None):
     """发送一次模型请求，校验响应结构并提取正文及 Token 用量。"""
     # 先记录已校验的目标与请求；DNS 或连接失败时也能看见准备发送的内容。
     host, port, _, path = endpoint(configuration.base_url, resolve=False)
     target = 'https://' + host + path
     outgoing = request_payload(configuration, messages)
-    emit('model.request', source='model', model=configuration.model,
+    if tools is not None:
+        # Agent 轮次需要自然语言及工具调用，不能强制全部返回 JSON Object。
+        outgoing.pop('response_format', None)
+        if tools:
+            outgoing.update(tools=tools, tool_choice='auto')
+    emit('model.request', message='模型请求内容', source='model', model=configuration.model,
          exchange=capture_exchange(request={'method': 'POST', 'url': target,
              'headers': {'Authorization': '[已脱敏]', 'Content-Type': 'application/json', 'Accept': 'application/json'},
              'body': outgoing}, secrets=[api_key]))
@@ -162,20 +203,20 @@ def complete(configuration, api_key, messages):
         try:
             body = json.loads(raw_body)
         except (ValueError, UnicodeError):
-            emit('model.response', source='model', level='ERROR', model=configuration.model,
+            emit('model.response', message='收到模型响应', source='model', level='ERROR', model=configuration.model,
                  http_status=response.status, duration_ms=int((time.monotonic() - started) * 1000),
                  exchange=capture_exchange(request={'method': 'POST', 'url': target},
                      response={'status': response.status, 'body': raw_body.decode('utf-8', errors='replace')}, secrets=[api_key]))
             if not 200 <= response.status < 300:
                 raise provider_error(response.status, {}) from None
             raise AIError('invalid_response', '模型响应不是有效 JSON。', 502) from None
-        emit('model.response', source='model', level='INFO' if response.status == 200 else 'ERROR',
+        emit('model.response', message='收到模型响应', source='model', level='INFO' if response.status == 200 else 'ERROR',
              model=configuration.model, http_status=response.status, duration_ms=int((time.monotonic() - started) * 1000),
              exchange=capture_exchange(request={'method': 'POST', 'url': target},
                  response={'status': response.status, 'body': body}, secrets=[api_key]))
         if response.status != 200:
             raise provider_error(response.status, body)
-        return response_content(body)
+        return tool_response(body) if tools is not None else response_content(body)
     except (TimeoutError, socket.timeout):
         raise AIError('provider_timeout', '模型调用超时，已发送的请求可能已经计费。', 504,
                       unknown=transmitted) from None

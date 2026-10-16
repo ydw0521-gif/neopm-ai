@@ -88,6 +88,7 @@ services:
     labels: {logs.collect: "true", logs.system: "neopm-ai", logs.service: "ai-worker", logs.environment: "production"}
     restart: unless-stopped
   frontend:
+    # 前端只通过同源 API 展示告警，不连接 Loki。
     image: ${AI_WEB_IMAGE:-neopm-ai-web:experiment}
     build: ${AI_WEB_CONTEXT:-../neopm_ai_web}
     depends_on:
@@ -95,6 +96,17 @@ services:
     ports: ["127.0.0.1:${AI_WEB_PORT:-18081}:80"]
     restart: unless-stopped
     logging: *rotation
+  alerts:
+    <<: *runtime
+    command: ["python", "manage.py", "ops_scan_alerts", "--watch", "--interval", "60"]
+    environment:
+      <<: *environment
+      OPS_SERVICE_NAME: ai-alerts
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    networks: [default, logs]
+    labels: {logs.collect: "true", logs.system: "neopm-ai", logs.service: "ai-alerts", logs.environment: "production"}
+    restart: unless-stopped
 volumes:
   ai-postgres:
   ai-redis:

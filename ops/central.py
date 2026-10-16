@@ -80,6 +80,7 @@ class CentralQuery(serializers.Serializer):
     request_id = serializers.UUIDField(required=False)
     task_id = serializers.UUIDField(required=False)
     problems = serializers.BooleanField(default=False)
+    hide_reads = serializers.BooleanField(default=False)
     scope = serializers.ChoiceField(choices=['tenant', 'all', 'system'], default='tenant')
     date_from = serializers.DateTimeField(required=False)
     date_to = serializers.DateTimeField(required=False)
@@ -111,6 +112,16 @@ def build_query(system, values, tenant_id):
         filters.append('level=~"WARNING|ERROR|CRITICAL"')
     if filters:
         query += ' | json | __error__="" | ' + ' | '.join(filters)
+    # 仅隐藏 AI 系统的快速成功查询；异常、慢请求、非 JSON 行及业务事件保留。
+    # 精确追踪不隐藏任何关联请求。过滤发生在 Loki limit 之前。
+    if system['tenant_mode'] == 'ai' and values.get('hide_reads') and not values.get('request_id') and not values.get('task_id'):
+        if not filters:
+            query += ' | json'
+        read_routes = r'/?(api/ai/(configurations/|configurations/<int:pk>/|scenarios/|tasks/|tasks/<uuid:task_id>/|usage/)|api/auth/me/|health/|api/ops/.*)'
+        query += ' | (' + ' or '.join([
+            '__error__!=""', 'event_code!="http.completed"', 'level!="INFO"',
+            'metadata_method!="GET"', 'metadata_http_status!~"[23][0-9]{2}"',
+            'metadata_duration_ms!~"[0-9]{1,3}"', 'metadata_route!~' + literal(read_routes)]) + ')'
     return query
 
 

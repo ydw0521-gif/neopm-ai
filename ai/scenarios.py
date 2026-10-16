@@ -4,12 +4,14 @@ from decimal import Decimal, InvalidOperation
 
 from .errors import AIError
 from .presentation import CONTRACT_LABELS, customer_terms
+from .contracts.schema import DEFINITION as CONTRACT_AUTOFILL
 
 
 # 预置场景和输出结构由代码版本管理，不接受业务用户提交执行脚本。
 CONTRACT_FIELDS = ('name', 'party_a', 'party_b', 'amount', 'currency', 'tax_rate',
                    'payment_terms', 'performance_period', 'breach_clause')
 SCENARIOS = {
+    'contract_autofill': CONTRACT_AUTOFILL,
     'project_summary': {'name': '项目跟进总结', 'version': 1, 'object_types': ['track_project'],
         'schema': {'overview': 'string', 'progress': 'evidence[]', 'customer_needs': 'evidence[]',
                    'issues': 'evidence[]', 'todos': 'evidence[]', 'suggestions': 'string[]'},
@@ -148,6 +150,9 @@ def validate_output(code, content, sources):
     if not isinstance(output, dict):
         invalid()
     lookup = {source['id']: source for source in sources}
+    if code == 'contract_autofill':
+        from .contracts.extraction import validate
+        return validate(output, sources)
     if code == 'project_summary':
         result = {'overview': bounded_string(output.get('overview')), 'suggestions': string_list(output.get('suggestions'))}
         for key in ('progress', 'customer_needs', 'issues', 'todos'):

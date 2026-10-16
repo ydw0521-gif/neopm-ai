@@ -29,5 +29,5 @@ class Command(BaseCommand):
                 except OSError:
                     # 其他进程仍占用文件时留待下次维护，不影响索引清理。
                     continue
-        emit('maintenance.completed', source='maintenance', removed=removed)
+        emit('maintenance.completed', message='运行日志到期清理完成', source='maintenance', removed=removed)
         self.stdout.write('已清理到期日志索引：' + str(removed))

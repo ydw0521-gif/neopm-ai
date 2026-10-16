@@ -77,6 +77,7 @@ $env:CELERY_BROKER_URL='memory://'
 
 - [当前独立架构](docs/ARCHITECTURE.md)
 - [业务接入契约](docs/INTEGRATION.md)
+- [上传合同自动填单后端、接口及实际接入边界](docs/CONTRACT_AUTOFILL_BACKEND.md)
 - [拆分及原项目恢复记录](docs/EXTRACTION.md)
 - [总体目标设计](ai/docs/TARGET_ARCHITECTURE.md)
 - [原需求及历史记录](ai/docs/REQUIREMENTS.md)、[修改日志](ai/docs/CHANGELOG.md)、[测试用例](ai/docs/TEST_CASES.md)

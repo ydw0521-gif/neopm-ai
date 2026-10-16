@@ -6,6 +6,7 @@ from datetime import timedelta
 
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied
 
@@ -16,7 +17,7 @@ from .conf import enabled, integer
 from .context import check_sources, collect
 from .errors import AIError
 from .identity import tenant_for
-from .models import AnalysisTask, CallAttempt, ModelConfiguration, ScenarioSetting
+from .models import AnalysisTask, CallAttempt, ModelConfiguration, ScenarioSetting, ContractDraft, AgentConversation
 from .scenarios import messages, scenario, validate_output
 from .security import decrypt, encrypt
 
@@ -149,7 +150,7 @@ def cancel_task(task):
     return task
 
 
-def invoke(configuration_id, tenant_id, owner_id, prompt, task=None, purpose='analysis'):
+def invoke(configuration_id, tenant_id, owner_id, prompt, task=None, purpose='analysis', tools=None):
     """锁定配置预留调用额度和并发槽位，解密凭证后调用模型并记录用量。"""
     ensure_enabled()
     with transaction.atomic():
@@ -181,11 +182,12 @@ def invoke(configuration_id, tenant_id, owner_id, prompt, task=None, purpose='an
     started = time.monotonic()
     log_fields = {'tenant_id': tenant_id, 'actor_id': owner_id, 'task_id': task.pk if task else None,
                   'configuration_id': configuration_id, 'attempt_id': attempt.pk, 'model': configuration.model,
-                  'scenario': task.scenario if task else 'connection_test'}
+                  'scenario': task.scenario if task else purpose}
     emit('model.started', source='model', **log_fields)
     try:
         with log_context(tenant_id=tenant_id, actor_id=owner_id, task_id=task.pk if task else None, source='model', attempt_id=attempt.pk):
-            content, usage = provider.complete(configuration, api_key, prompt)
+            content, usage = (provider.complete(configuration, api_key, prompt, tools=tools) if tools is not None
+                              else provider.complete(configuration, api_key, prompt))
         CallAttempt.objects.filter(pk=attempt.pk, status='running').update(
             status='succeeded', finished_at=timezone.now(), duration_ms=int((time.monotonic() - started) * 1000), **usage)
         emit('model.succeeded', source='model', duration_ms=int((time.monotonic() - started) * 1000),
@@ -272,7 +274,7 @@ def run_task(task_id):
         current_step = 'validate'
         result = validate_output(task.scenario, content, context['sources'])
         metrics = {}
-        if task.scenario == 'contract_extract':
+        if task.scenario in ('contract_extract', 'contract_autofill'):
             metrics = {'recognized_count': sum(value is not None for value in result['fields'].values()),
                        'review_count': sum(bool(value and value.get('needs_review')) for value in result['fields'].values())}
         emit('task.validated', tenant_id=task.tenant_id, actor_id=task.owner_id, task_id=task.pk, scenario=task.scenario, **metrics)
@@ -285,7 +287,7 @@ def run_task(task_id):
         status = AnalysisTask.TIMED_OUT if error.code == 'provider_timeout' else AnalysisTask.FAILED
         finish_task(task.pk, status, failed_step=current_step, error_code=error.code, error_message=error.message)
     except Exception as error:
-        emit('worker.failed', level='ERROR', exc=error, tenant_id=task.tenant_id, actor_id=task.owner_id, task_id=task.pk, error_code='internal_error')
+        emit('worker.failed', message='执行器发生异常', level='ERROR', exc=error, tenant_id=task.tenant_id, actor_id=task.owner_id, task_id=task.pk, error_code='internal_error')
         finish_task(task.pk, AnalysisTask.FAILED, failed_step=current_step, error_code='internal_error', error_message='AI 分析异常，请联系管理员。')
 
 
@@ -320,11 +322,23 @@ def recover_expired():
 def cleanup(days=None):
     """按不同保留期限清理 AI 输入、结果和用量记录。"""
     recover_expired()
+    conversation_cutoff = timezone.now() - timedelta(days=integer('AGENT_RETENTION_DAYS', 7))
+    AgentConversation.objects.filter(updated_at__lt=conversation_cutoff).filter(
+        Q(busy_until__isnull=True) | Q(busy_until__lte=timezone.now())).delete()
     input_cutoff = timezone.now() - timedelta(days=integer('INPUT_RETENTION_DAYS', 7))
     AnalysisTask.objects.filter(status__in=AnalysisTask.TERMINAL, finished_at__lt=input_cutoff).update(encrypted_input='')
     cutoff = timezone.now() - timedelta(days=days or integer('RESULT_RETENTION_DAYS', 90))
+    # 未提交草稿随过期内容清理；已提交记录保留幂等关联，未知保存结果不能自动丢弃。
+    stale_ids = list(ContractDraft.objects.filter(status='draft', updated_at__lt=cutoff).values_list('pk', flat=True))
+    for draft_id in stale_ids:
+        with transaction.atomic():
+            draft = ContractDraft.objects.select_for_update().filter(pk=draft_id, status='draft', updated_at__lt=cutoff).first()
+            if draft:
+                draft.delete()
+    ContractDraft.objects.filter(status='saved', updated_at__lt=cutoff).exclude(encrypted_document='').update(encrypted_document='')
+    AnalysisTask.objects.filter(contract_draft__status='saved', contract_draft__encrypted_document='').update(result=None)
     # 仅删除 AI 自有记录，不删除业务附件；调用记录继续保留不含正文的用量。
-    tasks = AnalysisTask.objects.filter(status__in=AnalysisTask.TERMINAL, finished_at__lt=cutoff)
+    tasks = AnalysisTask.objects.filter(status__in=AnalysisTask.TERMINAL, finished_at__lt=cutoff, contract_draft__isnull=True)
     count = tasks.count()
     tasks.delete()
     log_cutoff = timezone.now() - timedelta(days=integer('USAGE_RETENTION_DAYS', 180))

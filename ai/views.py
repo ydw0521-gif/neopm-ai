@@ -1,3 +1,4 @@
+import logging
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Q, Sum
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -13,7 +14,7 @@ from ops.exchanges import request_snapshot
 from .conf import enabled
 from .errors import AIError
 from .identity import can_manage, tenant_for
-from .models import AnalysisTask, CallAttempt, ModelConfiguration, ScenarioSetting
+from .models import AnalysisTask, CallAttempt, ModelConfiguration, ScenarioSetting, ContractDraft
 from .scenarios import SCENARIOS
 from .serializers import ConfigurationSerializer, ScenarioSettingSerializer, TaskCreateSerializer, TaskSerializer
 from .services import (cancel_task, create_task, ensure_enabled, get_task, invoke, retry_task, authorize_task)
@@ -92,7 +93,7 @@ class ConfigurationListView(AIView):
                 serializer.save(tenant_id=self.tenant_id)
         except IntegrityError:
             raise ValidationError('同一租户的配置名称不能重复。') from None
-        emit('configuration.created', configuration_id=serializer.instance.pk)
+        emit('configuration.created', message='模型配置已创建', configuration_id=serializer.instance.pk)
         return response(serializer.data, 201)
 
 
@@ -118,16 +119,21 @@ class ConfigurationDetailView(AIView):
                 serializer.save()
         except IntegrityError:
             raise ValidationError('同一租户的配置名称不能重复。') from None
-        emit('configuration.updated', configuration_id=serializer.instance.pk)
+        emit('configuration.updated', message='模型配置已更新', configuration_id=serializer.instance.pk)
         return response(serializer.data)
+
+
+logger = logging.getLogger(__name__)
 
 
 class ConfigurationTestView(ConfigurationDetailView):
     """使用固定的最小测试内容验证连接，不发送业务资料。"""
     def post(self, request, pk):
-        self.configuration(pk)
+        configuration = self.configuration(pk)
+        logger.info('开始测试模型连接：%s', configuration.model, extra={'fields': {'configuration_id': pk, 'model': configuration.model}})
         invoke(pk, self.tenant_id, request.user.pk,
                [{'role': 'user', 'content': 'Return a JSON object {"ok": true}.'}], purpose='connection_test')
+        logger.info('模型连接测试通过：%s', configuration.model, extra={'fields': {'configuration_id': pk, 'model': configuration.model}})
         return response({'connected': True, 'notice': '连接测试已计入调用次数，可能产生费用。'})
 
 
@@ -137,6 +143,9 @@ class ScenarioListView(AIView):
         settings = {item.scenario: item for item in ScenarioSetting.objects.filter(tenant_id=self.tenant_id)}
         data = []
         for code, definition in SCENARIOS.items():
+            # 新表单前端尚未接入，旧九字段界面不展示新输出结构。
+            if definition.get('backend_only') and request.query_params.get('include_backend_only') != 'true':
+                continue
             setting = settings.get(code)
             data.append({'code': code, 'name': definition['name'], 'version': definition['version'],
                          'object_types': definition['object_types'], 'output_schema': definition['schema'],
@@ -153,7 +162,7 @@ class ScenarioListView(AIView):
             raise AIError('configuration_unavailable', '配置不存在或无权访问。', 404)
         item, _ = ScenarioSetting.objects.update_or_create(tenant_id=self.tenant_id, scenario=data['scenario'],
             defaults={'configuration_id': data['configuration_id'], 'is_enabled': data.get('is_enabled', True)})
-        emit('scenario.updated', scenario=item.scenario, configuration_id=item.configuration_id)
+        emit('scenario.updated', message='场景绑定已更新', scenario=item.scenario, configuration_id=item.configuration_id)
         return response(ScenarioSettingSerializer(item).data)
 
 
@@ -198,7 +207,11 @@ class TaskDetailView(AIView):
             task = AnalysisTask.objects.select_for_update().get(pk=task.pk)
             if task.status not in AnalysisTask.TERMINAL:
                 raise AIError('task_active', '请先取消活动任务，完成后再删除。', 409)
+            if ContractDraft.objects.filter(task=task).exists():
+                raise AIError('task_has_contract_draft', '该任务有关联的合同草稿，请先处理草稿；已提交草稿需保留幂等记录。', 409)
+            deleted_id, scenario = str(task.pk), task.scenario
             task.delete()
+        logger.info('已删除分析任务 %s', deleted_id, extra={'fields': {'task_id': deleted_id, 'scenario': scenario}})
         return response({'deleted': True})
 
 
