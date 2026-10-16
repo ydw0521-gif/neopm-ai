@@ -1,0 +1,8 @@
+# 保留现有后端的已验证版本；框架升级单独评估。
+Django==4.0.4
+djangorestframework==3.13.1
+djangorestframework-simplejwt==5.1.0
+celery==5.2.7
+redis==4.3.3
+psycopg2-binary==2.9.3
+-r ai/requirements.txt

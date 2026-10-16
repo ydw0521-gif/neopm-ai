@@ -1,0 +1,96 @@
+// 主机级采集，不向业务应用注入 SDK；按固定 Docker 标签分开管道和 Loki 空间。
+discovery.docker "apps" {
+  host = "unix:///var/run/docker.sock"
+}
+
+discovery.relabel "ai" {
+  targets = discovery.docker.apps.targets
+  rule {
+    source_labels = ["__meta_docker_container_label_logs_collect", "__meta_docker_container_label_logs_system"]
+    separator = ";"
+    regex = "true;neopm-ai"
+    action = "keep"
+  }
+  rule {
+    target_label = "system"
+    replacement = "neopm-ai"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_logs_service"]
+    target_label = "service_name"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_logs_environment"]
+    target_label = "environment"
+  }
+}
+loki.source.docker "ai" {
+  host = "unix:///var/run/docker.sock"
+  targets = discovery.relabel.ai.output
+  labels = {"collector" = "alloy"}
+  forward_to = [loki.process.ai.receiver]
+}
+loki.process "ai" {
+  stage.json {
+    expressions = {"event_time" = "created_at"}
+  }
+  stage.timestamp {
+    source = "event_time"
+    format = "RFC3339Nano"
+    action_on_failure = "skip"
+  }
+  // 空间由采集配置固定，应用输出的 tenant/system 字段不能改变写入目标。
+  stage.tenant {
+    value = "neopm-ai"
+  }
+  forward_to = [loki.write.local.receiver]
+}
+
+discovery.relabel "our" {
+  targets = discovery.docker.apps.targets
+  rule {
+    source_labels = ["__meta_docker_container_label_logs_collect", "__meta_docker_container_label_logs_system"]
+    separator = ";"
+    regex = "true;our"
+    action = "keep"
+  }
+  rule {
+    target_label = "system"
+    replacement = "our"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_logs_service"]
+    target_label = "service_name"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_logs_environment"]
+    target_label = "environment"
+  }
+}
+loki.source.docker "our" {
+  host = "unix:///var/run/docker.sock"
+  targets = discovery.relabel.our.output
+  labels = {"collector" = "alloy"}
+  forward_to = [loki.process.our.receiver]
+}
+loki.process "our" {
+  stage.json {
+    expressions = {"event_time" = "created_at"}
+  }
+  stage.timestamp {
+    source = "event_time"
+    format = "RFC3339Nano"
+    action_on_failure = "skip"
+  }
+  // 空间由采集配置固定，应用输出的 tenant/system 字段不能改变写入目标。
+  stage.tenant {
+    value = "our"
+  }
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

@@ -1,0 +1,186 @@
+"""通过 HTTPS 调用通用 Chat Completions 接口，限制地址、响应大小和超时。"""
+import http.client
+import ipaddress
+import json
+import socket
+import ssl
+import time
+from urllib.parse import urlsplit
+
+from ops.events import emit
+from ops.exchanges import capture_exchange
+from .conf import integer, option
+from .errors import AIError
+
+
+def endpoint(base_url, resolve=True):
+    """校验域名白名单和公网解析结果，构造实际请求地址。"""
+    try:
+        url = urlsplit(base_url)
+        port = url.port or 443
+    except ValueError:
+        raise AIError('invalid_endpoint', '模型服务地址无效。') from None
+    allowed = option('ALLOWED_MODEL_HOSTS', '')
+    hosts = allowed if isinstance(allowed, (list, tuple)) else allowed.split(',')
+    hosts = {host.strip().lower() for host in hosts if host.strip()}
+    if (url.scheme != 'https' or not url.hostname or url.username or url.password
+            or url.query or url.fragment or port != 443 or url.hostname.lower() not in hosts):
+        raise AIError('invalid_endpoint', '仅允许部署白名单中的 HTTPS 模型地址（443 端口）。')
+    if not resolve:
+        return url.hostname, port, None, url.path.rstrip('/') + '/chat/completions'
+    try:
+        addresses = {info[4][0] for info in socket.getaddrinfo(url.hostname, port, type=socket.SOCK_STREAM)}
+        if not addresses or any(not ipaddress.ip_address(ip).is_global for ip in addresses):
+            raise AIError('invalid_endpoint', '模型地址必须解析到公网地址。')
+    except (socket.gaierror, ValueError):
+        raise AIError('network_unavailable', '无法解析模型服务地址。', 503) from None
+    return url.hostname, port, sorted(addresses)[0], url.path.rstrip('/') + '/chat/completions'
+
+
+class PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """固定连接已校验的 IP，同时保留原域名的 TLS 证书校验。"""
+    def __init__(self, host, port, ip, timeout):
+        super().__init__(host, port, timeout=timeout, context=ssl.create_default_context())
+        self.resolved_ip = ip
+
+    def connect(self):
+        # 避免校验后重新解析域名，将连接切换到未授权地址。
+        raw = socket.create_connection((self.resolved_ip, self.port), self.timeout)
+        try:
+            self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+        except Exception:
+            raw.close()
+            raise
+
+
+def provider_error(status, body):
+    """将服务商错误映射为固定提示，并标明是否可重试或计费结果未知。"""
+    error = body.get('error', {}) if isinstance(body, dict) else {}
+    code = error.get('code') if isinstance(error, dict) else None
+    if code in ('insufficient_quota', 'insufficient_balance', 'quota_exceeded'):
+        return AIError('provider_quota', '模型服务额度或余额不足。', 503)
+    if status == 401:
+        return AIError('invalid_api_key', '模型服务凭证无效。', 503)
+    if status == 403:
+        return AIError('provider_permission', '模型服务权限不足。', 503)
+    if status == 404:
+        return AIError('model_unavailable', '模型或服务接口不存在。', 503)
+    if status == 429:
+        return AIError('rate_limited', '模型服务限流，请稍后重试。', 503, retryable=True)
+    message = '模型服务返回错误，请检查配置或稍后重试。'
+    if status >= 500:
+        message = '模型服务异常，请求可能已处理或计费，请检查后再决定是否重试。'
+    return AIError('provider_error', message, 503,
+                   unknown=status >= 500)
+
+
+def request_payload(configuration, messages):
+    """按显式配置添加可选参数，普通兼容服务仍使用原有基础请求。"""
+    payload = {'model': configuration.model, 'messages': messages, 'temperature': 0,
+               'max_tokens': configuration.max_output_tokens, 'stream': False}
+    thinking = getattr(configuration, 'thinking_mode', 'default')
+    if thinking in ('disabled', 'enabled'):
+        payload['thinking'] = {'type': thinking}
+    if getattr(configuration, 'json_mode', False):
+        payload['response_format'] = {'type': 'json_object'}
+    return payload
+
+
+def response_content(body):
+    """区分截断、思考无答案、空答案和结构错误，并保留有效用量。"""
+    raw_usage = body.get('usage') if isinstance(body, dict) else None
+
+    def tokens(name):
+        value = raw_usage.get(name) if isinstance(raw_usage, dict) else None
+        return value if type(value) is int and 0 <= value <= 10 ** 12 else None
+
+    usage = {'input_tokens': tokens('prompt_tokens'), 'output_tokens': tokens('completion_tokens')}
+    try:
+        choice = body['choices'][0]
+        message = choice['message']
+        content = message['content']
+        finish_reason = choice.get('finish_reason')
+    except (KeyError, IndexError, TypeError):
+        raise AIError('invalid_response', '模型响应结构不兼容，无法读取最终答案。', 502, usage=usage) from None
+    emit('model.output', source='model', finish_reason=finish_reason or 'unknown',
+         content_chars=len(content) if isinstance(content, str) else 0,
+         reasoning_chars=len(message.get('reasoning_content') or '') if isinstance(message.get('reasoning_content'), str) else 0, **usage)
+    if finish_reason == 'length':
+        raise AIError('output_truncated', '模型达到输出上限，未返回完整答案。请提高最大输出 Token；支持思考开关的模型可关闭思考模式后重试。', 502, usage=usage)
+    if finish_reason in ('content_filter', 'tool_calls', 'function_call'):
+        raise AIError('invalid_response', '模型未正常返回最终文本，当前分析不接受过滤结果或工具调用。', 502, usage=usage)
+    if not isinstance(content, str):
+        raise AIError('invalid_response', '模型最终答案不是文本，返回结构不兼容。', 502, usage=usage)
+    if not content.strip():
+        if message.get('reasoning_content'):
+            # 思考正文不是结果，不将其作为答案展示或保存。
+            raise AIError('reasoning_only', '模型只返回思考内容，没有最终答案。请调整思考模式或提高输出上限后重试。', 502, usage=usage)
+        raise AIError('empty_response', '模型未返回最终答案，请检查模型配置后人工重试。', 502, usage=usage)
+    return content, usage
+
+
+def complete(configuration, api_key, messages):
+    """发送一次模型请求，校验响应结构并提取正文及 Token 用量。"""
+    # 先记录已校验的目标与请求；DNS 或连接失败时也能看见准备发送的内容。
+    host, port, _, path = endpoint(configuration.base_url, resolve=False)
+    target = 'https://' + host + path
+    outgoing = request_payload(configuration, messages)
+    emit('model.request', source='model', model=configuration.model,
+         exchange=capture_exchange(request={'method': 'POST', 'url': target,
+             'headers': {'Authorization': '[已脱敏]', 'Content-Type': 'application/json', 'Accept': 'application/json'},
+             'body': outgoing}, secrets=[api_key]))
+    host, port, ip, path = endpoint(configuration.base_url)
+    conn = PinnedHTTPSConnection(host, port, ip, configuration.connect_timeout)
+    transmitted = False
+    started = time.monotonic()
+    try:
+        conn.connect()
+        transport_socket = conn.sock
+        transport_socket.settimeout(configuration.response_timeout)
+        payload = json.dumps(outgoing, ensure_ascii=False).encode('utf-8')
+        transmitted = True  # 即使只发出部分请求，服务商是否处理及计费也可能未知。
+        conn.request('POST', path, body=payload, headers={
+            'Authorization': 'Bearer ' + api_key, 'Content-Type': 'application/json',
+            'Accept': 'application/json',
+        })
+        response = conn.getresponse()
+        chunks, size = [], 0
+        maximum = integer('MAX_RESPONSE_BYTES', 2 * 1024 * 1024)
+        while True:
+            remaining = configuration.response_timeout - (time.monotonic() - started)
+            if remaining <= 0:
+                raise TimeoutError
+            transport_socket.settimeout(remaining)
+            chunk = response.read1(min(65536, maximum - size + 1))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+            if size > maximum:
+                raise AIError('invalid_response', '模型响应超过长度限制。', 502)
+        raw_body = b''.join(chunks)
+        try:
+            body = json.loads(raw_body)
+        except (ValueError, UnicodeError):
+            emit('model.response', source='model', level='ERROR', model=configuration.model,
+                 http_status=response.status, duration_ms=int((time.monotonic() - started) * 1000),
+                 exchange=capture_exchange(request={'method': 'POST', 'url': target},
+                     response={'status': response.status, 'body': raw_body.decode('utf-8', errors='replace')}, secrets=[api_key]))
+            if not 200 <= response.status < 300:
+                raise provider_error(response.status, {}) from None
+            raise AIError('invalid_response', '模型响应不是有效 JSON。', 502) from None
+        emit('model.response', source='model', level='INFO' if response.status == 200 else 'ERROR',
+             model=configuration.model, http_status=response.status, duration_ms=int((time.monotonic() - started) * 1000),
+             exchange=capture_exchange(request={'method': 'POST', 'url': target},
+                 response={'status': response.status, 'body': body}, secrets=[api_key]))
+        if response.status != 200:
+            raise provider_error(response.status, body)
+        return response_content(body)
+    except (TimeoutError, socket.timeout):
+        raise AIError('provider_timeout', '模型调用超时，已发送的请求可能已经计费。', 504,
+                      unknown=transmitted) from None
+    except (OSError, http.client.HTTPException):
+        raise AIError('network_unavailable', '模型连接失败；已发送的请求结果可能未知。', 503,
+                      unknown=transmitted) from None
+    finally:
+        conn.close()

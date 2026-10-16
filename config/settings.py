@@ -1,0 +1,133 @@
+"""独立服务配置；仅加载本项目配置，不读取原业务项目的文件。"""
+import json
+import os
+import socket
+from datetime import timedelta
+from pathlib import Path
+
+from django.core.exceptions import ImproperlyConfigured
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+LOCAL_MODE = os.environ.get('NEOPM_AI_ENV', 'local') == 'local'
+local_path = BASE_DIR / '.local' / 'settings.json'
+local = json.loads(local_path.read_text(encoding='utf-8')) if LOCAL_MODE and local_path.is_file() else {}
+
+
+def option(name, default=None):
+    """环境变量优先，本地私有配置次之，不输出配置内容。"""
+    return os.environ.get(name, local.get(name, default))
+
+
+def flag(name, default=False):
+    return str(option(name, str(default))).lower() in ('true', '1', 'yes')
+
+
+# 固定内网地址与系统列表，仅由部署配置提供；页面不接受查询服务器或 LogQL。
+OPS_LOKI_URL = option('OPS_LOKI_URL', '')
+OPS_LOG_SYSTEMS = option('OPS_LOG_SYSTEMS', '[]')
+
+
+SECRET_KEY = option('DJANGO_SECRET_KEY')
+if not SECRET_KEY:
+    raise ImproperlyConfigured('请先运行 scripts/init_local.py，部署时设置 DJANGO_SECRET_KEY。')
+DEBUG = flag('DJANGO_DEBUG', LOCAL_MODE)
+ALLOWED_HOSTS = [value.strip() for value in option('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1,[::1]').split(',') if value.strip()]
+INSTALLED_APPS = [
+    'django.contrib.admin', 'django.contrib.auth', 'django.contrib.contenttypes',
+    'django.contrib.sessions', 'django.contrib.messages', 'django.contrib.staticfiles',
+    'rest_framework', 'accounts.apps.AccountsConfig', 'ai.apps.AIConfig', 'ops.apps.OpsConfig',
+]
+MIDDLEWARE = [
+    'django.middleware.security.SecurityMiddleware', 'django.contrib.sessions.middleware.SessionMiddleware',
+    'django.middleware.common.CommonMiddleware', 'django.middleware.csrf.CsrfViewMiddleware',
+    'django.contrib.auth.middleware.AuthenticationMiddleware', 'ops.middleware.RequestLogMiddleware',
+    'django.contrib.messages.middleware.MessageMiddleware',
+    'django.middleware.clickjacking.XFrameOptionsMiddleware', 'ai.middleware.RequestBoundary',
+]
+ROOT_URLCONF = 'config.urls'
+WSGI_APPLICATION = 'config.wsgi.application'
+TEMPLATES = [{'BACKEND': 'django.template.backends.django.DjangoTemplates', 'DIRS': [], 'APP_DIRS': True,
+              'OPTIONS': {'context_processors': ['django.template.context_processors.debug',
+                  'django.template.context_processors.request', 'django.contrib.auth.context_processors.auth',
+                  'django.contrib.messages.context_processors.messages']}}]
+AUTH_USER_MODEL = 'accounts.User'
+AI_TENANT_MODEL = 'accounts.Tenant'
+AI_USER_TENANT_FIELD = 'tenant'
+AUTH_PASSWORD_VALIDATORS = [
+    {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},
+    {'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator'},
+    {'NAME': 'django.contrib.auth.password_validation.CommonPasswordValidator'},
+    {'NAME': 'django.contrib.auth.password_validation.NumericPasswordValidator'},
+]
+if option('DB_ENGINE', 'sqlite') == 'postgresql':
+    DATABASES = {'default': {'ENGINE': 'django.db.backends.postgresql', 'HOST': option('DB_HOST', '127.0.0.1'),
+        'PORT': option('DB_PORT', '5432'), 'NAME': option('DB_NAME', 'neopm_ai'),
+        'USER': option('DB_USER', 'postgres'), 'PASSWORD': option('DB_PASSWORD', ''), 'CONN_MAX_AGE': 60}}
+else:
+    # SQLite 仅供本地顺序开发；生产并发额度预留依赖 PostgreSQL 行锁。
+    DATABASES = {'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': BASE_DIR / '.local' / 'ai.sqlite3'}}
+REST_FRAMEWORK = {'DEFAULT_AUTHENTICATION_CLASSES': ['rest_framework_simplejwt.authentication.JWTAuthentication'],
+                  'DEFAULT_PERMISSION_CLASSES': ['rest_framework.permissions.IsAuthenticated']}
+SIMPLE_JWT = {'ACCESS_TOKEN_LIFETIME': timedelta(minutes=30), 'REFRESH_TOKEN_LIFETIME': timedelta(hours=8)}
+CELERY_BROKER_URL = option('CELERY_BROKER_URL', 'redis://127.0.0.1:6379/0')
+CELERY_TASK_IGNORE_RESULT = True
+CELERY_TASK_SERIALIZER = 'json'
+CELERY_ACCEPT_CONTENT = ['json']
+CELERY_TASK_ALWAYS_EAGER = flag('CELERY_TASK_ALWAYS_EAGER')
+CELERY_TASK_EAGER_PROPAGATES = False
+CELERY_IMPORTS = ('ai.tasks',)
+AI_ENABLED = flag('AI_ENABLED')
+AI_ENCRYPTION_KEY = option('AI_ENCRYPTION_KEY', '')
+AI_ALLOWED_MODEL_HOSTS = option('AI_ALLOWED_MODEL_HOSTS', '')
+AI_BUSINESS_BACKEND = option('AI_BUSINESS_BACKEND', 'ai.integrations.DisabledBusinessBackend')
+LANGUAGE_CODE = 'zh-hans'
+TIME_ZONE = 'Asia/Hong_Kong'
+USE_I18N = True
+USE_TZ = True
+DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+STATIC_URL = '/static/'
+STATIC_ROOT = BASE_DIR / '.local' / 'static'
+DATA_UPLOAD_MAX_MEMORY_SIZE = 55 * 1024 * 1024
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SESSION_COOKIE_HTTPONLY = True
+X_FRAME_OPTIONS = 'DENY'
+
+# 运行日志：文件持久化与可搜索索引使用同一安全格式。
+OPS_LOG_ENABLED = flag('OPS_LOG_ENABLED', True)
+OPS_LOG_FILE_ENABLED = flag('OPS_LOG_FILE_ENABLED', True)
+OPS_LOG_INDEX_ENABLED = flag('OPS_LOG_INDEX_ENABLED', True)
+OPS_SYSTEM_NAME = option('OPS_SYSTEM_NAME', 'neopm-ai')
+OPS_SERVICE_NAME = option('OPS_SERVICE_NAME', 'ai-service')
+OPS_ENVIRONMENT = option('OPS_ENVIRONMENT', 'local' if LOCAL_MODE else 'production')
+OPS_INSTANCE_ID = option('OPS_INSTANCE_ID', socket.gethostname())
+OPS_LOG_CAPTURE_CONTENT = flag('OPS_LOG_CAPTURE_CONTENT', True)
+OPS_LOG_PAYLOAD_MAX_BYTES = max(4096, min(int(option('OPS_LOG_PAYLOAD_MAX_BYTES', 65536)), 262144))
+OPS_LOG_DIR = Path(option('OPS_LOG_DIR', str(BASE_DIR / '.local' / 'logs')))
+OPS_LOG_RETENTION_DAYS = max(1, min(int(option('OPS_LOG_RETENTION_DAYS', 14)), 365))
+OPS_LOG_MAX_BYTES = max(1048576, min(int(option('OPS_LOG_MAX_BYTES', 10485760)), 104857600))
+OPS_LOG_BACKUPS = max(1, min(int(option('OPS_LOG_BACKUPS', 5)), 30))
+CELERY_WORKER_HIJACK_ROOT_LOGGER = False
+CELERY_WORKER_REDIRECT_STDOUTS = False
+OPS_LOG_HANDLERS = ['console'] + (['runtime_file'] if OPS_LOG_FILE_ENABLED else []) + (['runtime_index'] if OPS_LOG_INDEX_ENABLED else [])
+LOGGING = {
+    'version': 1, 'disable_existing_loggers': False,
+    'formatters': {'safe_json': {'()': 'ops.logging.SafeJsonFormatter'}},
+    'handlers': {
+        'console': {'class': 'logging.StreamHandler', 'formatter': 'safe_json'},
+        'runtime_file': {'()': 'ops.logging.ProcessFileHandler', 'formatter': 'safe_json'},
+        'runtime_index': {'()': 'ops.logging.DatabaseLogHandler'},
+    },
+    'root': {'handlers': OPS_LOG_HANDLERS, 'level': 'INFO'},
+    'loggers': {
+        'django': {'handlers': OPS_LOG_HANDLERS, 'level': 'INFO', 'propagate': False},
+        # 请求完成由中间件统一记录，避免访问日志重复写入和日志轮询自增。
+        'django.server': {'handlers': OPS_LOG_HANDLERS, 'level': 'WARNING', 'propagate': False},
+    },
+} if OPS_LOG_ENABLED else {}
+
+# 未启用的输出器不实例化，容器可使用只读文件系统，仅输出标准日志。
+if OPS_LOG_ENABLED:
+    if not OPS_LOG_FILE_ENABLED:
+        LOGGING['handlers'].pop('runtime_file')
+    if not OPS_LOG_INDEX_ENABLED:
+        LOGGING['handlers'].pop('runtime_index')

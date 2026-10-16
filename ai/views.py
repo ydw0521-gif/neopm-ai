@@ -1,0 +1,245 @@
+from django.db import IntegrityError, transaction
+from django.db.models import Count, Q, Sum
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.parsers import JSONParser, MultiPartParser, FormParser
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.renderers import JSONRenderer
+from rest_framework.views import APIView
+from rest_framework_simplejwt.authentication import JWTAuthentication
+
+from ops.events import emit, update_context
+from ops.exchanges import request_snapshot
+from .conf import enabled
+from .errors import AIError
+from .identity import can_manage, tenant_for
+from .models import AnalysisTask, CallAttempt, ModelConfiguration, ScenarioSetting
+from .scenarios import SCENARIOS
+from .serializers import ConfigurationSerializer, ScenarioSettingSerializer, TaskCreateSerializer, TaskSerializer
+from .services import (cancel_task, create_task, ensure_enabled, get_task, invoke, retry_task, authorize_task)
+
+
+def response(data=None, status=200, **extra):
+    """统一成功响应格式，与原系统的 result/message/data 约定保持一致。"""
+    return Response({'result': '1', 'message': '成功', 'data': data, **extra}, status=status)
+
+
+class AIView(APIView):
+    """AI 接口基类，统一 JWT 认证、租户识别、管理权限和异常脱敏。"""
+    authentication_classes = (JWTAuthentication,)
+    permission_classes = (IsAuthenticated,)
+    parser_classes = (JSONParser, MultiPartParser, FormParser)
+    renderer_classes = (JSONRenderer,)
+
+    def initialize_request(self, request, *args, **kwargs):
+        # 不信任原调试中间件注入的身份，AI 接口始终重新校验 JWT。
+        for name in ('_force_auth_user', '_force_auth_token'):
+            if hasattr(request, name):
+                delattr(request, name)
+        return super().initialize_request(request, *args, **kwargs)
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        self.tenant_id = tenant_for(request.user, request.headers.get('Tenant-Id'))
+        request._request.ops_tenant_id = self.tenant_id
+        update_context(tenant_id=self.tenant_id, actor_id=request.user.pk, task_id=kwargs.get('task_id'))
+
+    def admin(self):
+        if not can_manage(self.request.user):
+            raise PermissionDenied('需要 AI 配置管理权限。')
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        # 复用业务解析结果，避免为了日志提前消费 multipart 上传内容。
+        request_snapshot(request)
+        return super().finalize_response(request, response, *args, **kwargs)
+
+    def handle_exception(self, exc):
+        if isinstance(exc, AIError):
+            emit('api.rejected', level='WARNING', error_code=exc.code, http_status=exc.status)
+            return Response({'result': '0', 'code': exc.code, 'message': exc.message,
+                             'client_msg': exc.message, 'data': None}, status=exc.status)
+        try:
+            return super().handle_exception(exc)
+        except Exception as error:
+            emit('api.unhandled', level='ERROR', exc=error, error_code='internal_error')
+            # Django 调试页可能回显提交的密钥，未知异常也只返回固定提示。
+            return Response({'result': '0', 'code': 'internal_error', 'message': 'AI 服务异常，请联系管理员。',
+                             'data': None}, status=500)
+
+
+class IndexView(AIView):
+    """提供模块启用状态、使用说明和接口入口。"""
+    def get(self, request):
+        return response({'enabled': enabled(), 'can_manage': can_manage(request.user),
+                         'notice': '分析所需的文本将发送至配置的外部模型服务；仅解析文字，不分析图片。DOCX 仅含正文文字，结果需人工核对。',
+                         'business_connected': False, 'protocols': ['chat_completions'], 'file_types': ['txt', 'pdf', 'docx'],
+                         'endpoints': ['configurations/', 'scenarios/', 'tasks/', 'usage/']})
+
+
+class ConfigurationListView(AIView):
+    """管理员查询或新增当前租户的模型配置。"""
+    def get(self, request):
+        self.admin()
+        configs = ModelConfiguration.objects.filter(tenant_id=self.tenant_id).order_by('pk')
+        return response(ConfigurationSerializer(configs, many=True).data)
+
+    def post(self, request):
+        self.admin()
+        serializer = ConfigurationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            with transaction.atomic():
+                serializer.save(tenant_id=self.tenant_id)
+        except IntegrityError:
+            raise ValidationError('同一租户的配置名称不能重复。') from None
+        emit('configuration.created', configuration_id=serializer.instance.pk)
+        return response(serializer.data, 201)
+
+
+class ConfigurationDetailView(AIView):
+    """管理员查看或更新单个模型配置，更新时锁定配置记录。"""
+    def configuration(self, pk, lock=False):
+        """在当前租户范围内读取配置，需要修改时取得行锁。"""
+        self.admin()
+        queryset = ModelConfiguration.objects.filter(tenant_id=self.tenant_id, pk=pk)
+        obj = (queryset.select_for_update() if lock else queryset).first()
+        if obj is None:
+            raise AIError('configuration_unavailable', '配置不存在或无权访问。', 404)
+        return obj
+
+    def get(self, request, pk):
+        return response(ConfigurationSerializer(self.configuration(pk)).data)
+
+    def patch(self, request, pk):
+        try:
+            with transaction.atomic():
+                serializer = ConfigurationSerializer(self.configuration(pk, lock=True), data=request.data, partial=True)
+                serializer.is_valid(raise_exception=True)
+                serializer.save()
+        except IntegrityError:
+            raise ValidationError('同一租户的配置名称不能重复。') from None
+        emit('configuration.updated', configuration_id=serializer.instance.pk)
+        return response(serializer.data)
+
+
+class ConfigurationTestView(ConfigurationDetailView):
+    """使用固定的最小测试内容验证连接，不发送业务资料。"""
+    def post(self, request, pk):
+        self.configuration(pk)
+        invoke(pk, self.tenant_id, request.user.pk,
+               [{'role': 'user', 'content': 'Return a JSON object {"ok": true}.'}], purpose='connection_test')
+        return response({'connected': True, 'notice': '连接测试已计入调用次数，可能产生费用。'})
+
+
+class ScenarioListView(AIView):
+    """查询预置场景，并由管理员配置模型绑定及启停状态。"""
+    def get(self, request):
+        settings = {item.scenario: item for item in ScenarioSetting.objects.filter(tenant_id=self.tenant_id)}
+        data = []
+        for code, definition in SCENARIOS.items():
+            setting = settings.get(code)
+            data.append({'code': code, 'name': definition['name'], 'version': definition['version'],
+                         'object_types': definition['object_types'], 'output_schema': definition['schema'],
+                         'is_enabled': setting.is_enabled if setting else True,
+                         'configuration_id': setting.configuration_id if setting else None})
+        return response(data)
+
+    def put(self, request):
+        self.admin()
+        serializer = ScenarioSettingSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        if not ModelConfiguration.objects.filter(tenant_id=self.tenant_id, pk=data['configuration_id']).exists():
+            raise AIError('configuration_unavailable', '配置不存在或无权访问。', 404)
+        item, _ = ScenarioSetting.objects.update_or_create(tenant_id=self.tenant_id, scenario=data['scenario'],
+            defaults={'configuration_id': data['configuration_id'], 'is_enabled': data.get('is_enabled', True)})
+        emit('scenario.updated', scenario=item.scenario, configuration_id=item.configuration_id)
+        return response(ScenarioSettingSerializer(item).data)
+
+
+class TaskListView(AIView):
+    """提交分析任务，或分页查看当前用户仍有权限访问的历史任务。"""
+    def get(self, request):
+        try:
+            page = max(1, int(request.query_params.get('page', 1)))
+            size = min(100, max(1, int(request.query_params.get('size', 20))))
+        except (ValueError, TypeError):
+            raise ValidationError('分页参数无效。') from None
+        queryset = AnalysisTask.objects.filter(tenant_id=self.tenant_id, owner_id=request.user.pk)
+        # 先复核资料权限再分页和计数，权限已收回的历史任务不出现在列表中。
+        authorized = []
+        for task in queryset.defer('encrypted_input', 'result').iterator():
+            try:
+                authorize_task(task, request.user, self.tenant_id)
+                authorized.append(task)
+            except (AIError, PermissionDenied):
+                continue
+        return response(TaskSerializer(authorized[(page - 1) * size:page * size], many=True).data,
+                        total_count=len(authorized))
+
+    def post(self, request):
+        ensure_enabled()
+        serializer = TaskCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        uploads = request.FILES.getlist('files')
+        task, created = create_task(request.user, self.tenant_id, serializer.validated_data, uploads)
+        task.refresh_from_db()
+        return response(TaskSerializer(task).data, 202 if created else 200)
+
+
+class TaskDetailView(AIView):
+    """查询任务结果或删除已终止任务，不允许直接删除活动任务。"""
+    def get(self, request, task_id):
+        return response(TaskSerializer(get_task(request.user, self.tenant_id, task_id)).data)
+
+    def delete(self, request, task_id):
+        task = get_task(request.user, self.tenant_id, task_id)
+        with transaction.atomic():
+            task = AnalysisTask.objects.select_for_update().get(pk=task.pk)
+            if task.status not in AnalysisTask.TERMINAL:
+                raise AIError('task_active', '请先取消活动任务，完成后再删除。', 409)
+            task.delete()
+        return response({'deleted': True})
+
+
+class TaskCancelView(AIView):
+    """接收创建者的取消请求，交由任务服务处理状态转换。"""
+    def post(self, request, task_id):
+        task = get_task(request.user, self.tenant_id, task_id)
+        return response(TaskSerializer(cancel_task(task)).data)
+
+
+class TaskRetryView(AIView):
+    """校验新的幂等键，并为可重试任务创建独立重试记录。"""
+    def post(self, request, task_id):
+        task = get_task(request.user, self.tenant_id, task_id)
+        key = request.data.get('idempotency_key')
+        if not isinstance(key, str) or not key.strip() or len(key) > 100:
+            raise ValidationError('请提供新的幂等键（不超过 100 个字符）。')
+        retried, created = retry_task(task, request.user, self.tenant_id, key)
+        retried.refresh_from_db()
+        return response(TaskSerializer(retried).data, 202 if created else 200)
+
+
+class UsageView(AIView):
+    """按授权范围统计调用及 Token，缺失用量标记未知而不是零。"""
+    def get(self, request):
+        queryset = CallAttempt.objects.filter(tenant_id=self.tenant_id)
+        if not can_manage(request.user):
+            queryset = queryset.filter(owner_id=request.user.pk)
+        params = TaskCreateSerializer().fields
+        for key, lookup in (('date_from', 'created_at__date__gte'), ('date_to', 'created_at__date__lte')):
+            if key in request.query_params:
+                queryset = queryset.filter(**{lookup: params[key].run_validation(request.query_params[key])})
+        if 'configuration_id' in request.query_params:
+            queryset = queryset.filter(configuration_id=params['configuration_id'].run_validation(request.query_params['configuration_id']))
+        if 'scenario' in request.query_params:
+            code = params['scenario'].run_validation(request.query_params['scenario'])
+            queryset = queryset.filter(scenario=code)
+        counts = queryset.aggregate(calls=Count('pk'), input_tokens=Sum('input_tokens'), output_tokens=Sum('output_tokens'))
+        counts['unknown_usage_calls'] = queryset.filter(Q(input_tokens__isnull=True) | Q(output_tokens__isnull=True)).count()
+        counts['by_status'] = list(queryset.values('status').annotate(calls=Count('pk')).order_by('status'))
+        counts['by_configuration'] = list(queryset.values('configuration_id').annotate(calls=Count('pk')).order_by('configuration_id'))
+        counts['by_scenario'] = list(queryset.values('scenario').annotate(calls=Count('pk')).order_by('scenario'))
+        counts['by_user'] = list(queryset.values('owner_id').annotate(calls=Count('pk')).order_by('owner_id'))
+        return response(counts)

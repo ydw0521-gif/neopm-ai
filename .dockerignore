@@ -1,0 +1,9 @@
+.git
+.local
+.venv
+.env*
+.ci-*
+.idea
+__pycache__
+*.pyc
+*.sqlite3

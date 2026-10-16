@@ -1,0 +1,104 @@
+# AI 应用独立部署；Our 与集中日志使用各自的 Compose，不互设 depends_on。
+name: neopm-ai
+x-runtime: &runtime
+  image: ${AI_APP_IMAGE:-neopm-ai:experiment}
+  build: .
+  env_file: .env
+  environment: &environment
+    NEOPM_AI_ENV: production
+    DJANGO_DEBUG: "false"
+    DJANGO_ALLOWED_HOSTS: 127.0.0.1,localhost,${DJANGO_ALLOWED_HOSTS:-ai.example.com}
+    DB_ENGINE: postgresql
+    DB_HOST: postgres
+    DB_PORT: "5432"
+    DB_NAME: ${DB_NAME:-neopm_ai}
+    DB_USER: ${DB_USER:-neopm_ai}
+    CELERY_BROKER_URL: redis://redis:6379/0
+    OPS_SYSTEM_NAME: neopm-ai
+    OPS_ENVIRONMENT: production
+    OPS_LOG_FILE_ENABLED: "false"
+    OPS_LOG_INDEX_ENABLED: "false"
+    OPS_LOKI_URL: http://loki:3100
+    OPS_LOG_SYSTEMS: '[{"id":"neopm-ai","name":"AI 系统","loki_tenant":"neopm-ai","tenant_mode":"ai"},{"id":"our","name":"Our 业务系统","loki_tenant":"our","tenant_mode":"independent"}]'
+  logging: &rotation
+    driver: local
+    options: {max-size: "10m", max-file: "3"}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${DB_NAME:-neopm_ai}
+      POSTGRES_USER: ${DB_USER:-neopm_ai}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?请配置 AI 数据库密码}
+    volumes: ["ai-postgres:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+    logging: *rotation
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: ["ai-redis:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+    logging: *rotation
+  migrate:
+    <<: *runtime
+    command: ["python", "manage.py", "migrate", "--noinput"]
+    environment:
+      <<: *environment
+      OPS_SERVICE_NAME: ai-migrate
+      OPS_LOG_INDEX_ENABLED: "false"
+    depends_on:
+      postgres: {condition: service_healthy}
+    restart: "no"
+  backend:
+    <<: *runtime
+    environment:
+      <<: *environment
+      OPS_SERVICE_NAME: ai-web
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    labels: {logs.collect: "true", logs.system: "neopm-ai", logs.service: "ai-web", logs.environment: "production"}
+    networks: [default, logs]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/health/', timeout=5)"]
+      interval: 20s
+      timeout: 8s
+      retries: 10
+    restart: unless-stopped
+  worker:
+    <<: *runtime
+    command: ["celery", "-A", "config", "worker", "--loglevel=info", "--concurrency=2"]
+    environment:
+      <<: *environment
+      OPS_SERVICE_NAME: ai-worker
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    labels: {logs.collect: "true", logs.system: "neopm-ai", logs.service: "ai-worker", logs.environment: "production"}
+    restart: unless-stopped
+  frontend:
+    image: ${AI_WEB_IMAGE:-neopm-ai-web:experiment}
+    build: ${AI_WEB_CONTEXT:-../neopm_ai_web}
+    depends_on:
+      backend: {condition: service_healthy}
+    ports: ["127.0.0.1:${AI_WEB_PORT:-18081}:80"]
+    restart: unless-stopped
+    logging: *rotation
+volumes:
+  ai-postgres:
+  ai-redis:
+networks:
+  logs:
+    external: true
+    name: neopm-observability
