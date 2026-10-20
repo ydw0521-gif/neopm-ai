@@ -182,3 +182,18 @@ class SimulationTerm(models.Model):
     class Meta:
         db_table = 'ai_simulation_term'
         constraints = [models.UniqueConstraint(fields=['contract', 'sequence'], name='ai_sim_term_sequence')]
+
+# 注册独立知识库模型，不依赖原业务应用。
+from .knowledge.models import EmbeddingConfiguration, KnowledgeBase, KnowledgeDocument, KnowledgeVersion, KnowledgeChunk
+
+
+class ModelServiceHost(TenantRecord):
+    """租户实时维护的服务域名；禁用记录覆盖预置和旧部署名单。"""
+    hostname = models.CharField(max_length=253)
+    label = models.CharField(max_length=100, blank=True)
+    is_enabled = models.BooleanField(default=True)
+    owner_id = models.PositiveBigIntegerField()
+
+    class Meta:
+        db_table = 'ai_model_service_host'
+        constraints = [models.UniqueConstraint(fields=['tenant_id', 'hostname'], name='ai_model_host_tenant_name')]

@@ -144,7 +144,11 @@ def normalized(field, raw):
 def validate_output(code, content, sources):
     """按场景校验 JSON、字段和原文依据，只保留允许展示的结果。"""
     try:
-        output = json.loads(content)
+        if code in ('contract_extract', 'contract_autofill'):
+            from .contracts.output import parse_output
+            output = parse_output(content)
+        else:
+            output = json.loads(content)
     except (ValueError, TypeError):
         invalid()
     if not isinstance(output, dict):

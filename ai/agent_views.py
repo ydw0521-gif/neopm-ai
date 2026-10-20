@@ -22,7 +22,7 @@ class MessageSerializer(StrictSerializer):
 
 class OptionsView(AIView):
     def get(self, request):
-        choices = ModelConfiguration.objects.filter(tenant_id=self.tenant_id, is_enabled=True).exclude(encrypted_api_key='')
+        choices = ModelConfiguration.objects.filter(tenant_id=self.tenant_id, is_enabled=True, protocol='chat_completions').exclude(encrypted_api_key='')
         from .conf import option
         from .contracts.business import backend
         simulation = str(option('CONTRACT_SIMULATION', 'false')).lower() in ('true', '1', 'yes')

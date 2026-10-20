@@ -27,7 +27,7 @@ AI 成功响应为 `{"result":"1","message":"成功","data":...}`。错误包含
 | POST | `/api/ai/tasks/{uuid}/retry/` | 新幂等键创建重试任务 |
 | GET | `/api/ai/usage/` | 授权范围调用与 Token 统计 |
 
-模型配置包含 `name/base_url/model/api_key/is_enabled/call_limit/max_concurrency/connect_timeout/response_timeout/max_output_tokens`。基础地址不含 `/chat/completions`，仅允许部署域名白名单内的 HTTPS 443 公网目标。API Key 只写入，读取返回掩码及配置状态；更新时省略密钥或提交原掩码均不替换，显式 `clear_api_key:true` 清除。
+模型配置包含 `name/base_url/model/api_key/is_enabled/call_limit/max_concurrency/connect_timeout/response_timeout/max_output_tokens`。基础地址不含 `/chat/completions`，仅允许当前租户已启用服务域名的 HTTPS 443 公网目标。管理员可通过 `/api/ai/model-hosts/` GET 查看常用服务/有效域名，POST 添加或启停域名，立即生效；普通用户不能管理，租户由服务端确定。旧部署白名单继续兼容，租户停用记录优先。API Key 只写入，读取返回掩码及配置状态；更新时省略密钥或提交原掩码均不替换，显式 `clear_api_key:true` 清除。
 
 场景绑定：`PUT /api/ai/scenarios/`，JSON：`{"scenario":"contract_extract","configuration_id":1,"is_enabled":true}`。
 
@@ -53,6 +53,8 @@ AI 成功响应为 `{"result":"1","message":"成功","data":...}`。错误包含
 文件使用 multipart/form-data，字段一致，多个文件重复传 `files`。支持 TXT、文字型 PDF 和 DOCX；默认最多 5 个、单个 10 MiB、上下文 30,000 字符。扫描件需先 OCR。文本和文件可同时提交，整体长度仍受限制。
 
 首次受理返回 202 和任务对象；同幂等键同输入返回 200 原任务，同键不同输入为 409。列表支持 `page/size`，返回 `total_count`，前端搜索和状态筛选当前仅作用于本页。
+
+任务对象同时返回 `scenario`（码值）和 `scenario_name`（中文名，取自后端场景注册表）。展示场景名称一律用 `scenario_name`，不要再在前端维护第二份码值表；码值已从注册表下线时该字段回落为码值本身，不会返回空。`contract_autofill` 这类 `backend_only` 场景不会出现在 `GET /api/ai/scenarios/` 默认结果里，但其任务仍带 `scenario_name`，详见 `docs/CONTRACT_AUTOFILL_BACKEND.md`。
 
 任务状态：`pending/running/cancelling/succeeded/failed/cancelled/timed_out`。模型调用异步执行，详情接口轮询。取消不能保证撤回已发送内容及费用。人工重试传 `{"idempotency_key":"<新键>"}`，仅失败、超时和取消任务可重试。
 

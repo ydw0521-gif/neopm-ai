@@ -13,19 +13,17 @@ from .conf import integer, option
 from .errors import AIError
 
 
-def endpoint(base_url, resolve=True):
+def endpoint(base_url, resolve=True, tenant_id=None):
     """校验域名白名单和公网解析结果，构造实际请求地址。"""
     try:
         url = urlsplit(base_url)
         port = url.port or 443
     except ValueError:
         raise AIError('invalid_endpoint', '模型服务地址无效。') from None
-    allowed = option('ALLOWED_MODEL_HOSTS', '')
-    hosts = allowed if isinstance(allowed, (list, tuple)) else allowed.split(',')
-    hosts = {host.strip().lower() for host in hosts if host.strip()}
+    from .model_hosts import is_allowed
     if (url.scheme != 'https' or not url.hostname or url.username or url.password
-            or url.query or url.fragment or port != 443 or url.hostname.lower() not in hosts):
-        raise AIError('invalid_endpoint', '仅允许部署白名单中的 HTTPS 模型地址（443 端口）。')
+            or url.query or url.fragment or port != 443 or not is_allowed(url.hostname.lower(), tenant_id)):
+        raise AIError('invalid_endpoint', '请使用已启用服务域名的 HTTPS 443 地址；可在页面“服务域名管理”中添加域名。')
     if not resolve:
         return url.hostname, port, None, url.path.rstrip('/') + '/chat/completions'
     try:
@@ -158,7 +156,7 @@ def tool_response(body):
 def complete(configuration, api_key, messages, tools=None):
     """发送一次模型请求，校验响应结构并提取正文及 Token 用量。"""
     # 先记录已校验的目标与请求；DNS 或连接失败时也能看见准备发送的内容。
-    host, port, _, path = endpoint(configuration.base_url, resolve=False)
+    host, port, _, path = endpoint(configuration.base_url, resolve=False, tenant_id=getattr(configuration, 'tenant_id', None))
     target = 'https://' + host + path
     outgoing = request_payload(configuration, messages)
     if tools is not None:
@@ -170,7 +168,7 @@ def complete(configuration, api_key, messages, tools=None):
          exchange=capture_exchange(request={'method': 'POST', 'url': target,
              'headers': {'Authorization': '[已脱敏]', 'Content-Type': 'application/json', 'Accept': 'application/json'},
              'body': outgoing}, secrets=[api_key]))
-    host, port, ip, path = endpoint(configuration.base_url)
+    host, port, ip, path = endpoint(configuration.base_url, tenant_id=getattr(configuration, 'tenant_id', None))
     conn = PinnedHTTPSConnection(host, port, ip, configuration.connect_timeout)
     transmitted = False
     started = time.monotonic()
@@ -223,5 +221,80 @@ def complete(configuration, api_key, messages, tools=None):
     except (OSError, http.client.HTTPException):
         raise AIError('network_unavailable', '模型连接失败；已发送的请求结果可能未知。', 503,
                       unknown=transmitted) from None
+    finally:
+        conn.close()
+
+
+def embedding_content(body, count, dimensions):
+    """严格核对向量序号、维度、有限数值和用量，拒绝部分成功。"""
+    from .knowledge.index import validate_vectors
+    raw_usage = body.get('usage') if isinstance(body, dict) else None
+    raw_usage = raw_usage if isinstance(raw_usage, dict) else {}
+    tokens = raw_usage.get('prompt_tokens', raw_usage.get('total_tokens'))
+    usage = {'input_tokens': tokens if type(tokens) is int and 0 <= tokens <= 10**12 else None, 'output_tokens': 0}
+    try:
+        rows = body['data']
+        if not isinstance(rows, list) or len(rows) != count:
+            raise ValueError()
+        ordered = {}
+        for row in rows:
+            position = row['index']
+            if type(position) is not int or position in ordered or not 0 <= position < count:
+                raise ValueError()
+            ordered[position] = row['embedding']
+        vectors = validate_vectors([ordered[i] for i in range(count)], count, dimensions)
+        return vectors, usage
+    except AIError as error:
+        error.usage = usage
+        raise
+    except (KeyError, TypeError, ValueError):
+        raise AIError('invalid_embedding', 'Embedding 响应结构或序号无效。', 502, usage=usage) from None
+
+
+def embed(configuration, api_key, payload):
+    """复用白名单、固定 IP、TLS 和响应上限；日志不采集文档及向量正文。"""
+    texts, dimensions = payload['input'], payload['dimensions']
+    if (not isinstance(texts, list) or not 1 <= len(texts) <= 32 or
+        any(not isinstance(text, str) or not 1 <= len(text) <= 1000 for text in texts) or
+        type(dimensions) is not int or not 1 <= dimensions <= 4096):
+        raise AIError('invalid_embedding_input', '向量化输入或维度超出限制。')
+    host, port, ip, path = endpoint(configuration.base_url, tenant_id=getattr(configuration, 'tenant_id', None))
+    path = path.removesuffix('/chat/completions') + '/embeddings'
+    conn = PinnedHTTPSConnection(host, port, ip, configuration.connect_timeout)
+    transmitted, started = False, time.monotonic()
+    try:
+        conn.connect()
+        transport = conn.sock
+        transport.settimeout(configuration.response_timeout)
+        outgoing = {'model': configuration.model, 'input': texts, 'dimensions': dimensions, 'encoding_format': 'float'}
+        transmitted = True
+        conn.request('POST', path, body=json.dumps(outgoing, ensure_ascii=False).encode('utf-8'), headers={
+            'Authorization': 'Bearer ' + api_key, 'Content-Type': 'application/json', 'Accept': 'application/json'})
+        response = conn.getresponse()
+        pieces, size = [], 0
+        maximum = integer('MAX_RESPONSE_BYTES', 2*1024*1024)
+        while True:
+            remaining = configuration.response_timeout - (time.monotonic()-started)
+            if remaining <= 0:
+                raise TimeoutError()
+            transport.settimeout(remaining)
+            part = response.read1(min(65536, maximum-size+1))
+            if not part:
+                break
+            size += len(part)
+            if size > maximum:
+                raise AIError('invalid_embedding', 'Embedding 响应超过大小限制。', 502)
+            pieces.append(part)
+        try:
+            body = json.loads(b''.join(pieces))
+        except (ValueError, UnicodeError):
+            raise AIError('invalid_embedding', 'Embedding 响应不是有效 JSON。', 502) from None
+        if response.status != 200:
+            raise provider_error(response.status, body)
+        return embedding_content(body, len(texts), dimensions)
+    except (TimeoutError, socket.timeout):
+        raise AIError('provider_timeout', 'Embedding 调用超时，请检查用量后再重试。', 504, unknown=transmitted) from None
+    except (OSError, http.client.HTTPException):
+        raise AIError('network_unavailable', 'Embedding 连接失败，已发送请求的计费结果可能未知。', 503, unknown=transmitted) from None
     finally:
         conn.close()

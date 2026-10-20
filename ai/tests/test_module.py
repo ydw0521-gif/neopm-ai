@@ -375,6 +375,20 @@ class ModuleTests(TestCase):
         self.assertIsNone(task.result)
         self.assertEqual(attempt.status, 'unknown')
 
+    def test_call_window_does_not_shorten_task_budget(self):
+        # 回归：调用级期限覆盖任务级期限后，模型返回结果会在整理阶段被回收命令判超时并丢弃。
+        task = self.succeed(self.make_task())
+        self.assertEqual(task.status, 'succeeded')
+        self.assertGreater(task.deadline_at, task.started_at + timedelta(seconds=500))
+
+    def test_task_deadline_still_covers_an_inflight_call(self):
+        task = self.make_task()
+        with override_settings(AI_TASK_TIMEOUT=30), patch('ai.services.provider.complete',
+                return_value=(summary(), {'input_tokens': 1, 'output_tokens': 1})):
+            services.run_task(str(task.pk))
+        task.refresh_from_db()
+        self.assertGreater(task.deadline_at, timezone.now() + timedelta(seconds=100))
+
     def test_cleanup_removes_ai_content_but_not_business_records(self):
         task = self.make_task()
         task.status, task.finished_at = 'succeeded', timezone.now() - timedelta(days=100)
@@ -462,6 +476,19 @@ class ModuleTests(TestCase):
         self.assertEqual(response.data['data']['calls'], 1)
         self.assertNotIn('客户', json.dumps(response.data, ensure_ascii=False))
         self.assertEqual(self.client_for(self.other).get('/api/ai/usage/').data['data']['calls'], 0)
+
+    def test_task_payload_carries_backend_scenario_name(self):
+        """场景名由后端随任务一起返回，前端不再依赖本地码值表；后端未收录的场景也不能留空。"""
+        task = self.make_task(scenario='contract_autofill', text='合同金额100万元')
+        detail = self.client.get('/api/ai/tasks/%s/' % task.pk).data['data']
+        self.assertEqual(detail['scenario_name'], '上传合同自动填单')
+        listed = self.client.get('/api/ai/tasks/').data['data']
+        self.assertEqual([item['scenario_name'] for item in listed if item['id'] == str(task.pk)],
+            ['上传合同自动填单'])
+        retired = self.make_task()
+        AnalysisTask.objects.filter(pk=retired.pk).update(scenario='legacy_removed_scenario')
+        self.assertEqual(self.client.get('/api/ai/tasks/%s/' % retired.pk).data['data']['scenario_name'],
+            'legacy_removed_scenario')
 
     def test_deleted_record_is_not_analyzed(self):
         self.project.is_delete = True

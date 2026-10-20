@@ -27,9 +27,9 @@ REQUIRED = ('name', 'project_id', 'contract_category_id', 'object_type', 'contra
 
 
 def guard():
-    if (not getattr(settings, 'LOCAL_MODE', False) or connection.vendor != 'sqlite'
+    if (not getattr(settings, 'LOCAL_MODE', False) or connection.vendor not in ('sqlite', 'postgresql')
             or str(option('CONTRACT_SIMULATION', 'false')).lower() not in ('true', '1', 'yes')):
-        raise AIError('simulation_disabled', '合同模拟仅允许在显式启用的本地独立 SQLite 环境使用。', 503)
+        raise AIError('simulation_disabled', '合同模拟仅允许在显式启用的本地独立 SQLite 或 PostgreSQL 环境使用。', 503)
 
 
 def encoded(value):
@@ -74,7 +74,7 @@ def seed(user, tenant_id):
 def create_demo(user, tenant_id):
     """固定演示识别结果，不调用模型、不自动保存；由用户在卡片确认。"""
     references = seed(user, tenant_id)
-    configuration = ModelConfiguration.objects.filter(tenant_id=tenant_id, is_enabled=True).exclude(encrypted_api_key='').first()
+    configuration = ModelConfiguration.objects.filter(tenant_id=tenant_id, is_enabled=True, protocol='chat_completions').exclude(encrypted_api_key='').first()
     if configuration is None:
         return False
     source = (Path(settings.BASE_DIR) / 'samples' / '合同模拟示例.txt').read_text(encoding='utf-8')

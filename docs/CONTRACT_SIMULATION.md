@@ -28,7 +28,7 @@
 
 ## 启用
 
-默认关闭。仅允许 `LOCAL_MODE=True`、SQLite 及显式 `AI_CONTRACT_SIMULATION=true` 三者同时成立。设置可用环境变量或本地私有 `.local/settings.json` 同名键；不要把此开关部署为真实业务连接。
+默认关闭。仅允许 `LOCAL_MODE=True`、本地独立 SQLite 或 PostgreSQL 及显式 `AI_CONTRACT_SIMULATION=true` 三者同时成立。设置可用环境变量或本地私有 `.local/settings.json` 同名键；不要把此开关部署为真实业务连接。
 
 ```powershell
 # 在 neopm_ai 中，先按现有流程备份独立开发库。
@@ -46,3 +46,6 @@ AI0005只创建三张模拟表，不影响原合同表。重启独立 AI Web 后
 ## 验证
 
 隔离测试使用内存数据库、真实模拟适配器及真实主从事务，覆盖完整确认、字段映射、防重、条款失败回滚、提交后回执丢失、权限撤回、跨用户/租户、候选不自动采用、只读身份、金额复核、模式切换和初始化防重。浏览器使用受控响应检查模拟提示、确认文案和模拟回执；不以模拟通过替代真实原系统验收。
+
+
+2026-10-19：随用户要求的 AI 数据库迁移扩展本地 PostgreSQL 支持；LOCAL_MODE 与显式模拟开关仍必须同时成立，生产仍拒绝模拟。保存仍仅操作 AI 自有模拟表。验证结果见 POSTGRES_LOCAL.md。

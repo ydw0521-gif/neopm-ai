@@ -31,7 +31,7 @@ flowchart TB
         Worker["Celery worker<br/>执行 ai.tasks，调用同一套 AI 服务代码"]
         DB[("同一 PostgreSQL 数据库<br/>AI 自有四张表")]
         Env["部署环境配置<br/>AI 开关、加密密钥、模型域名白名单"]
-        Maintenance["维护命令 ai_maintenance<br/>需外部定时调度"]
+        Maintenance["维护命令 ai_maintenance<br/>由 Compose maintenance 服务常驻执行"]
     end
     Model["外部模型服务<br/>客户提供 API Key"]
     UI -.-> API
@@ -109,7 +109,7 @@ flowchart TD
 2. 提交时保存输入快照；执行时重新检查权限，但不会重新收集并替换原输入。调用使用当时最新的有效模型配置及密钥，并保存不含凭证的配置快照。
 3. 明确的服务商限流错误可有限自动重试，默认最多额外两次；断连、响应超时和 5xx 不自动盲目重发。人工重试使用新幂等键创建新任务。
 4. 排队任务可直接取消；执行中任务先标记 `cancelling`，无法保证撤回已经发送的文本或取消费用。终止任务不被迟到响应覆盖。
-5. 入队失败会把任务标记失败。worker 异常留下的超时任务及到期数据依靠 `ai_maintenance` 回收；当前需要客户的调度设施定时执行该命令。
+5. 入队失败会把任务标记失败。worker 异常留下的超时任务及到期数据依靠 `ai_maintenance` 回收；根 `compose.yaml` 的 `maintenance` 服务以 `--watch --interval 60` 常驻执行，未部署该服务时需自行安排调度。任务期限在执行开始时按 `TASK_TIMEOUT` 确定，单次调用窗口只可在必要时后延它而不会缩短，因此模型返回后的整理阶段不会被误判为超时。
 6. 引用校验能检查所引片段是否存在于原文，不能证明模型理解、总结或推断必然正确。
 
 ## 3. 图中组件对应代码

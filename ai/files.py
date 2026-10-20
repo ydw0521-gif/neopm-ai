@@ -8,7 +8,7 @@ from .conf import integer
 from .errors import AIError
 
 
-def extract_file(name, raw):
+def extract_file(name, raw, max_chars=None):
     """校验文件大小和类型，提取文字及位置；不支持扫描件 OCR。"""
     if len(raw) > integer('MAX_FILE_BYTES', 10 * 1024 * 1024):
         raise AIError('file_too_large', '文件超过大小限制。')
@@ -54,6 +54,6 @@ def extract_file(name, raw):
     text_length = sum(len(item['text']) for item in segments)
     if not text_length or not any(item['text'].strip() for item in segments):
         raise AIError('empty_file', '文件没有可分析的文字。')
-    if text_length > integer('MAX_CONTEXT_CHARS', 30000):
+    if text_length > (max_chars if max_chars is not None else integer('MAX_CONTEXT_CHARS', 30000)):
         raise AIError('context_too_large', '文件文字超过上下文限制，请缩小分析范围。')
     return segments

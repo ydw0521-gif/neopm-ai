@@ -59,13 +59,17 @@ AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.CommonPasswordValidator'},
     {'NAME': 'django.contrib.auth.password_validation.NumericPasswordValidator'},
 ]
-if option('DB_ENGINE', 'sqlite') == 'postgresql':
+database_engine = option('DB_ENGINE', 'postgresql')
+if database_engine == 'postgresql':
     DATABASES = {'default': {'ENGINE': 'django.db.backends.postgresql', 'HOST': option('DB_HOST', '127.0.0.1'),
         'PORT': option('DB_PORT', '5432'), 'NAME': option('DB_NAME', 'neopm_ai'),
         'USER': option('DB_USER', 'postgres'), 'PASSWORD': option('DB_PASSWORD', ''), 'CONN_MAX_AGE': 60}}
+elif database_engine == 'sqlite':
+    # 仅显式指定时保留 SQLite，供隔离验证或历史数据迁移使用。
+    DATABASES = {'default': {'ENGINE': 'config.sqlite_backend', 'NAME': BASE_DIR / '.local' / 'ai.sqlite3',
+        'OPTIONS': {'timeout': 30}}}
 else:
-    # SQLite 仅供本地顺序开发；生产并发额度预留依赖 PostgreSQL 行锁。
-    DATABASES = {'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': BASE_DIR / '.local' / 'ai.sqlite3'}}
+    raise ImproperlyConfigured('DB_ENGINE 仅支持 postgresql 或显式测试用 sqlite。')
 REST_FRAMEWORK = {'DEFAULT_AUTHENTICATION_CLASSES': ['rest_framework_simplejwt.authentication.JWTAuthentication'],
                   'DEFAULT_PERMISSION_CLASSES': ['rest_framework.permissions.IsAuthenticated']}
 SIMPLE_JWT = {'ACCESS_TOKEN_LIFETIME': timedelta(minutes=30), 'REFRESH_TOKEN_LIFETIME': timedelta(hours=8)}
@@ -75,7 +79,7 @@ CELERY_TASK_SERIALIZER = 'json'
 CELERY_ACCEPT_CONTENT = ['json']
 CELERY_TASK_ALWAYS_EAGER = flag('CELERY_TASK_ALWAYS_EAGER')
 CELERY_TASK_EAGER_PROPAGATES = False
-CELERY_IMPORTS = ('ai.tasks',)
+CELERY_IMPORTS = ('ai.tasks', 'ai.knowledge.tasks')
 AI_ENABLED = flag('AI_ENABLED')
 AI_ENCRYPTION_KEY = option('AI_ENCRYPTION_KEY', '')
 AI_ALLOWED_MODEL_HOSTS = option('AI_ALLOWED_MODEL_HOSTS', '')

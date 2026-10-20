@@ -51,7 +51,7 @@ sudo install -d -m 750 -o jenkins -g jenkins /opt/apps/neopm_ai /opt/apps/neopm_
 2. 在该镜像中分别执行 ops/accounts、AI 核心测试及迁移一致性检查。测试容器 `--network none`，使用内存 SQLite，不加载生产 `.env`，不调用外部模型。
 3. 仅生产分支进入发布，在持久目录通过 flock 串行部署；只同步 Compose 和可选日志配置，不做全目录 rsync/delete。
 4. 启动 AI PostgreSQL/Redis 并等待健康；执行 `pg_dump -Fc`，非空备份成功才迁移。首次部署会备份尚无业务表的基础库。
-5. 用候选镜像单独执行迁移，成功后只更新 backend/worker；不启动根 Compose 中的 frontend，也不删除其他服务。
+5. 用候选镜像单独执行迁移，成功后只更新 backend/worker/alerts/maintenance；不启动根 Compose 中的 frontend，也不删除其他服务。
 6. 等待 Web 健康，验证数据库连接与指定 Worker 的 Celery ping；成功后写入 `.release.env` 和版本记录。
 
 后端成功后，按照 [同机部署文档](DEPLOY_TWO_SYSTEMS.md) 在后端容器中交互创建独立租户/管理员；流水线不自动设置默认账号或密码。再运行前端 Job。默认入口为 `http://127.0.0.1:18081`，继续由现有 Nginx/HTTPS 提供公网访问。
@@ -84,7 +84,7 @@ cd /opt/apps/neopm_ai
 docker compose -p neopm-ai --project-directory "$PWD" \
   --env-file .env --env-file releases/失败版本/previous.release.env \
   -f releases/失败版本/previous.compose.yaml \
-  up -d --no-deps --no-build --wait backend worker
+  up -d --no-deps --no-build --wait backend worker alerts maintenance
 ```
 
 恢复验证成功后，再将相应记录复制回根 `compose.yaml` / `.release.env`；首次发布没有旧镜像记录。数据库结构不兼容时需单独评估恢复 dump，禁止未经核对直接覆盖当前业务数据。

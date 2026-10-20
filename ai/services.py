@@ -41,7 +41,7 @@ def configuration_for(tenant_id, code, configuration_id=None):
     if configuration_id is None:
         raise AIError('configuration_required', '请先配置该场景的模型服务。', 503)
     configuration = ModelConfiguration.objects.filter(tenant_id=tenant_id, pk=configuration_id).first()
-    if not configuration or not configuration.is_enabled or not configuration.encrypted_api_key:
+    if not configuration or configuration.protocol != 'chat_completions' or not configuration.is_enabled or not configuration.encrypted_api_key:
         raise AIError('configuration_unavailable', '模型配置不存在、已停用或未配置密钥。', 503)
     return configuration
 
@@ -150,7 +150,7 @@ def cancel_task(task):
     return task
 
 
-def invoke(configuration_id, tenant_id, owner_id, prompt, task=None, purpose='analysis', tools=None):
+def invoke(configuration_id, tenant_id, owner_id, prompt, task=None, purpose='analysis', tools=None, embeddings=False):
     """锁定配置预留调用额度和并发槽位，解密凭证后调用模型并记录用量。"""
     ensure_enabled()
     with transaction.atomic():
@@ -161,33 +161,37 @@ def invoke(configuration_id, tenant_id, owner_id, prompt, task=None, purpose='an
                 raise AIError('task_cancelled', '任务已取消或终止。', 409)
         if not configuration.is_enabled or not configuration.encrypted_api_key:
             raise AIError('configuration_unavailable', '模型配置已停用或未配置密钥。', 503)
-        if configuration.protocol != 'chat_completions':
+        if configuration.protocol != ('embeddings' if embeddings else 'chat_completions'):
             raise AIError('unsupported_protocol', '尚未支持此模型协议。', 400)
-        provider.endpoint(configuration.base_url, resolve=False)
+        provider.endpoint(configuration.base_url, resolve=False, tenant_id=tenant_id)
         api_key = decrypt(configuration.encrypted_api_key)  # 明文只在本次后端调用中使用。
         if configuration.calls_used >= configuration.call_limit:
             raise AIError('call_limit', 'AI 调用额度已用完。', 429)
         active = CallAttempt.objects.filter(configuration=configuration, status='running').count()
         if active >= configuration.max_concurrency:
             raise AIError('concurrency_limit', 'AI 并发调用已达上限，请稍后重试。', 429)
-        deadline = timezone.now() + timedelta(seconds=configuration.connect_timeout + configuration.response_timeout + 5)
+        call_started = timezone.now()
+        deadline = call_started + timedelta(seconds=configuration.connect_timeout + configuration.response_timeout + 5)
         attempt = CallAttempt.objects.create(tenant_id=tenant_id, owner_id=owner_id, configuration=configuration,
             task=task, purpose=purpose, scenario=task.scenario if task else '',
             configuration_snapshot=configuration.snapshot(), deadline_at=deadline)
         configuration.calls_used += 1
         configuration.save(update_fields=['calls_used', 'updated_at'])
         if task:
+            # 任务期限只可后延不可缩短：调用窗口若截断任务预算，模型返回后的校验阶段会被回收命令判超时并丢弃已付费结果。
+            budget = (current_task.started_at or call_started) + timedelta(seconds=integer('TASK_TIMEOUT', 600))
             AnalysisTask.objects.filter(pk=task.pk, status=AnalysisTask.RUNNING).update(
-                deadline_at=deadline, configuration_snapshot=configuration.snapshot(), stage='model_call')
+                deadline_at=max(deadline, budget), configuration_snapshot=configuration.snapshot(), stage='model_call')
     started = time.monotonic()
     log_fields = {'tenant_id': tenant_id, 'actor_id': owner_id, 'task_id': task.pk if task else None,
                   'configuration_id': configuration_id, 'attempt_id': attempt.pk, 'model': configuration.model,
                   'scenario': task.scenario if task else purpose}
+    log_fields.update({key: CONTEXT.get()[key] for key in ('knowledge_base_id', 'document_id', 'version_id') if CONTEXT.get().get(key)})
     emit('model.started', source='model', **log_fields)
     try:
         with log_context(tenant_id=tenant_id, actor_id=owner_id, task_id=task.pk if task else None, source='model', attempt_id=attempt.pk):
             content, usage = (provider.complete(configuration, api_key, prompt, tools=tools) if tools is not None
-                              else provider.complete(configuration, api_key, prompt))
+                              else provider.embed(configuration, api_key, prompt) if embeddings else provider.complete(configuration, api_key, prompt))
         CallAttempt.objects.filter(pk=attempt.pk, status='running').update(
             status='succeeded', finished_at=timezone.now(), duration_ms=int((time.monotonic() - started) * 1000), **usage)
         emit('model.succeeded', source='model', duration_ms=int((time.monotonic() - started) * 1000),

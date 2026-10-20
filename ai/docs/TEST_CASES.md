@@ -214,3 +214,31 @@
 contract_tests 使用 config.contract_test_settings，46项隔离用例通过；原 AI93项、账号/运维68项回归通过，合计207项。覆盖34字段与证据、缺失/改写/冲突、精确重名/相似/越权候选、用户编辑与清空/重置、金额口径及税率/多税率、整单确认和版本预览、防重复提交/业务主从事务/远端成功后超时、业务风险拒绝、正文不进草稿 HTTP 诊断、过期草稿清理及幂等关联保留。
 
 没有调用真实模型或原业务接口，没有验证真实 PostgreSQL 并发、Jenkins/Docker、OCR、身份交换或前端自动填单。测试业务表与适配器仅为替身。详见根 docs/CONTRACT_AUTOFILL_BACKEND.md。
+
+## 2026-10-19：到期回收调度与检索参数化
+
+新增8项回归。AI 模块2项：任务期限不被单次调用窗口截断（回归：模型返回后的结果会被回收判超时并丢弃）、任务期限仍覆盖在途调用。知识库6项：检索参数默认值等于参数化前的常量、保存的关键词阈值生效可让命中消失、语义权重参与打分、`top_k` 截断合并结果、检索测试覆盖只作用本次且不落库、参数越界返回校验错误。
+
+运行：`python manage.py test ai.tests --settings=ai.tests.settings`（109 项）、`python manage.py test contract_tests --settings=config.contract_test_settings`（107 项）、`python manage.py test ops accounts --settings=config.test_settings`（85 项），合计301项通过；`makemigrations --check` 无变更。
+
+前端在 `neopm_ai_web` 用受控 API 浏览器回归验证参数往返：新建库写入 Top 4 与权重 0.5、知识库头部回显、检索测试把 Top 改成 2 只作用本次调用、保存为库内默认后保存按钮转为不可用；26项单测、37模块生产构建及 knowledge-sources、model-hosts 回归通过。
+
+未验证：真实 Docker/Compose 下的 `maintenance` 常驻回收与 `deploy.sh` 服务清单、PostgreSQL 并发与 pgvector 分支。回收命令的 `--watch` 循环仅验证了参数校验和单次执行路径。
+
+真实 Embedding 已在本地跑通：千问 `text-embedding-v4`（1024 维）上传一份上海路桥问题处理手册，生成 46 个片段并发布成功，调用记录全部 `succeeded`（索引单批 2369–4448 tokens，查询 5–19 tokens）。0008 迁移在备份后实际应用。四条手工问句的参数抽样：默认 `0.30/0.35` 双闸门会放行无关问句（“明天上海会不会下雨”命中 2 条，0.2494–0.253），同时提高到 `语义 0.45 / 关键词 0.65` 后无关问句归零且抽样正确问句首条不变（0.8216）。该结果不构成检索质量验收，正式阈值定值仍需黄金集评测集。
+
+## 2026-10-20：任务场景名改由后端返回
+
+新增1项回归：任务详情与列表返回 `scenario_name`（`contract_autofill` 给出「上传合同自动填单」），码值已从注册表下线时回落为码值本身、不返回空。
+
+运行：`python manage.py test ai.tests --settings=ai.tests.settings`（110 项）、`python manage.py test ops accounts contract_tests --settings=config.postgres_test_settings --keepdb`（230 项，本机 PostgreSQL 16.15 + pgvector 0.8.6，隔离验证库 `neopm_ai_validation`，未触碰业务库）、`makemigrations --check` 无变更；前端 `npm test`（26 项）与 `npm run build`（40 模块）通过。
+
+浏览器实测（Vite 5173 + 后端 8010，本地 admin 登录）：任务列表 `E229DB44`/`5BCC9267`/`8D2C2B52` 三行“业务场景”由空白变为「上传合同自动填单」；任务详情弹窗标题同名；搜索“合同”可命中这三条（修复前场景名参与搜索串取到 undefined，按名称搜不到）；用量统计场景筛选下拉新增该项。截图 `.local/ui-task-list.png`、`.local/ui-scenario-name.png`。
+
+未验证：`GET /api/ai/scenarios/` 的 `include_backend_only` 语义未改动，用量页场景下拉的第三项仍来自前端兜底码值表；后端新增场景时该下拉仍会滞后，需接入统一来源。
+
+## 2026-10-20：分段重建后检索参数复测（修正 2026-10-19 记录的适用范围）
+
+上节 46 片段索引已被标题感知分段重建为 110 片段（版本 v2 已发布，切分配置 `markdown/700/80/层级2`），同一份手册、同样问句在 PostgreSQL + pgvector 上复测：默认 `Top 6 / 0.30 / 0.35 / 0.70` 下五条问句首条全部命中正确小节——“非标发票怎么录入？”0.8792、“收据怎么录入”0.7978、“内部结算发票无法识别怎么办”0.8111、“上海公路桥梁（集团）有限公司的税号是多少”0.7246（首条即税号表节）、“发票识别后提示461错误怎么办”0.9156；无关问句“明天上海会不会下雨”**召回 0 条**。
+
+因此 2026-10-19 那条“默认双闸门会放行无关问句、需同时提到 `语义0.45/关键词0.65`”的结论只在旧的定长窗口分段上成立，不应继续作为现行索引的调参依据；复测中该组参数唯一的可见作用是把税号问句召回从 6 条压到 2 条（首条不变），存在误伤尾部可用候选的风险。库内检索参数仍保持默认值未写回。本次共新增 19 次 `knowledge_embedding` 计费调用（67 → 86），仍不构成检索质量验收，黄金集评测集待建。

@@ -1,6 +1,15 @@
 """旧业务步骤与历史展示兼容映射；新增普通日志无需在此登记。"""
 SCENARIOS = {'contract_extract': '合同信息提取', 'project_summary': '项目跟进总结', 'connection_test': '模型连接测试'}
 STEPS = {
+    'knowledge.ingest.queued': ('business', 'knowledge', '知识文档等待处理', '知识文档等待处理'),
+    'knowledge.ingest.started': ('business', 'knowledge', '开始处理知识文档', '开始处理知识文档'),
+    'knowledge.ingest.succeeded': ('business', 'knowledge', '知识文档待发布', '知识文档待发布'),
+    'knowledge.ingest.failed': ('business', 'knowledge', '知识文档处理失败', '知识文档处理失败'),
+    'knowledge.published': ('business', 'knowledge', '知识文档已发布', '知识文档已发布'),
+    'knowledge.search.started': ('business', 'knowledge', '开始知识检索', '开始知识检索'),
+    'knowledge.search.succeeded': ('business', 'knowledge', '知识检索完成', '知识检索完成'),
+    'knowledge.search.failed': ('business', 'knowledge', '知识检索失败', '知识检索失败'),
+
     'contract.simulation.started': ('business', 'simulation', '模拟保存开始', '开始模拟合同保存'),
     'contract.simulation.master': ('business', 'simulation', '模拟主表写入', '模拟合同主表已写入，等待事务提交'),
     'contract.simulation.terms': ('business', 'simulation', '模拟条款写入', '模拟合同条款已写入，等待事务提交'),

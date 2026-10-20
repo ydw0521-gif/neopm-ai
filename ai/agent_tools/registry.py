@@ -5,9 +5,10 @@ from .attachments import AttachmentTools
 from .contracts import ContractTools
 from .logging import ToolCallLog, tool_error
 from .tasks import TaskTools
+from .knowledge import KnowledgeTools
 
 # 新业务模块在此显式登记；没有登记的方法不会暴露给模型。
-TOOL_MODULES = (AttachmentTools, ContractTools, TaskTools)
+TOOL_MODULES = (AttachmentTools, ContractTools, TaskTools, KnowledgeTools)
 
 
 def wrap_tool(context, function, label):

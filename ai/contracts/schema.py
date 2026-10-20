@@ -61,7 +61,10 @@ DEFINITION = {
                'terms': [{key: EVIDENCE_SCHEMA for key in TERM_FIELDS}],
                'tax_rates': ['{raw, source_id, quote}'], 'warnings': ['string']},
     'instruction': (
-        '识别合同用于生成台账草稿。fields 字段及中文含义为：' +
+        '识别合同用于生成台账草稿。只输出一个完整 JSON 对象，顶层仅包含 fields、terms、tax_rates、warnings。'
+        'output_schema 是输出格式说明，不是要原样返回的内容；sources 仅用于取证，不得回传 sources、'
+        'output_schema 或重复资料正文。不得在 JSON 前后附加文字或其他对象。'
+        'fields 字段及中文含义为：' +
         '；'.join(f'{key}={label}' for key, label in EXTRACT_LABELS.items()) + '。'
         '所有值均须包含 raw、source_id、quote，未提及填 null。quote 必须逐字连续引用资料原文。'
         '不要输出任何数据库 ID、组织推测、申请人、业务日期或系统生成编号。'

@@ -39,8 +39,8 @@ class ConfigurationSerializer(serializers.ModelSerializer):
         return bool(obj.encrypted_api_key)
 
     def validate_base_url(self, value):
-        """保存前校验服务地址是否符合部署白名单和 HTTPS 限制。"""
-        endpoint(value, resolve=False)
+        """保存前校验当前租户已启用域名及 HTTPS 限制。"""
+        endpoint(value, resolve=False, tenant_id=self.context.get('tenant_id'))
         return value.rstrip('/')
 
     def validate_api_key(self, value):
@@ -109,13 +109,18 @@ class TaskCreateSerializer(serializers.Serializer):
 class TaskSerializer(serializers.ModelSerializer):
     """只读展示任务状态和结果，不输出加密输入或模型密钥。"""
     failure_info = serializers.SerializerMethodField()
+    scenario_name = serializers.SerializerMethodField()
 
     def get_failure_info(self, obj):
         return failure_info(obj)
 
+    def get_scenario_name(self, obj):
+        # 场景名由后端唯一决定；历史任务可能指向已下线场景，回落码值而不是留空。
+        return SCENARIOS.get(obj.scenario, {}).get('name') or obj.scenario
+
     class Meta:
         model = AnalysisTask
-        fields = ('id', 'scenario', 'scenario_version', 'configuration_snapshot', 'source_type', 'source_id',
-                  'parameters', 'status', 'stage', 'error_code', 'error_message', 'failure_info', 'result', 'sources',
-                  'retry_of', 'created_at', 'started_at', 'finished_at')
+        fields = ('id', 'scenario', 'scenario_name', 'scenario_version', 'configuration_snapshot', 'source_type',
+                  'source_id', 'parameters', 'status', 'stage', 'error_code', 'error_message', 'failure_info',
+                  'result', 'sources', 'retry_of', 'created_at', 'started_at', 'finished_at')
         read_only_fields = fields

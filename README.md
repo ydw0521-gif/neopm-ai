@@ -47,7 +47,7 @@ $env:CELERY_BROKER_URL='memory://'
 .venv/Scripts/python.exe -B manage.py runserver 127.0.0.1:8010 --noreload
 ```
 
-开发 SQLite 适用于顺序联调，不能代表 PostgreSQL 并发额度预留已验收。生产使用 PostgreSQL，配置字段见 `.env.example`；该文件是环境变量示例，Django 不会自动读取 `.env`。
+本机 AI 服务已切换到 PostgreSQL 16（`127.0.0.1:5434`，独立数据库/账号 `neopm_ai`）并启用 pgvector，连接配置保存在忽略的 `.local/settings.json`。默认数据库引擎为 PostgreSQL；SQLite 仅供显式隔离验证或历史数据迁移。迁移与验证记录见 [POSTGRES_LOCAL.md](docs/POSTGRES_LOCAL.md)。生产连接参数见 `.env.example`，Django 不会自动读取 `.env`。
 
 新机器安装：创建 Python 3.10 虚拟环境，`python -m pip install -r requirements.txt`。依赖沿用拆分前的验证基线，本次未进行框架升级。
 
@@ -71,7 +71,7 @@ $env:CELERY_BROKER_URL='memory://'
 
 原 66 项测试使用最小业务替身验证 AI 权限和执行规则，不能视为已对接原业务系统。独立账号与 API 测试使用本服务真实账号模型、内存 SQLite 和模拟模型响应。
 
-部署时由调度设施每分钟执行维护命令。模型请求、正文及完整密钥不写入普通日志；输入与 API Key 加密，结果 JSON 尚未做应用层加密。真实服务商、PostgreSQL 并发和生产部署需分别验收。
+部署时由根 `compose.yaml` 的 `maintenance` 服务每分钟执行 `ai_maintenance --watch` 回收超时任务和到期内容；未启动该服务时须自行安排 cron 或 Celery Beat，否则 worker 异常退出留下的运行中调用会永久占用模型配置的并发槽位。手工单次执行仍使用 `manage.py ai_maintenance`。模型请求、正文及完整密钥不写入普通日志；输入与 API Key 加密，结果 JSON 尚未做应用层加密。真实服务商、PostgreSQL 并发和生产部署需分别验收。
 
 ## 文档
 

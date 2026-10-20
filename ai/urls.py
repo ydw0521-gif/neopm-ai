@@ -1,11 +1,15 @@
-from django.urls import path
+from django.urls import path, include
 
 from . import views
 from . import agent_views as agent
 from .contracts import views as contracts
 
 app_name = 'ai'
+from .model_host_views import ModelHostsView
+
 urlpatterns = [
+    path('model-hosts/', ModelHostsView.as_view(), name='model-hosts'),
+    path('knowledge/', include('ai.knowledge.urls')),
     path('contracts/simulations/<int:record_id>/', contracts.SimulationRecordView.as_view(), name='contract-simulation-record'),
     path('agent/options/', agent.OptionsView.as_view(), name='agent-options'),
     path('agent/conversations/', agent.ConversationsView.as_view(), name='agent-conversations'),

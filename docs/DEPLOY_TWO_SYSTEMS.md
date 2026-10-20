@@ -4,7 +4,7 @@
 
 ## 边界和组成
 
-三个独立 Compose 项目：`neopm-ai`（AI 后端、Worker、前端、AI PostgreSQL、Redis、一次性迁移），`our-place`（Our 原有服务），`neopm-observability`（Alloy、Loki）。Grafana 为可选附加面板，使用现有 AI 运维页时无需部署。
+三个独立 Compose 项目：`neopm-ai`（AI 后端、Worker、维护回收、告警、前端、AI PostgreSQL、Redis、一次性迁移），`our-place`（Our 原有服务），`neopm-observability`（Alloy、Loki）。Grafana 为可选附加面板，使用现有 AI 运维页时无需部署。
 
 ```mermaid
 flowchart LR
@@ -83,10 +83,10 @@ AI 项目根目录：
 docker compose config --quiet
 docker compose up -d --build
 docker compose ps
-docker compose logs --tail=100 backend worker
+docker compose logs --tail=100 backend worker maintenance
 ```
 
-默认入口为 `http://127.0.0.1:18081`。AI 数据库、Redis 不发布宿主端口。迁移容器必须成功退出后 Web 与 Worker 才启动。`/health/` 是存活检查，并不代表模型、队列或数据库业务全部就绪。
+默认入口为 `http://127.0.0.1:18081`。AI 数据库、Redis 不发布宿主端口。迁移容器必须成功退出后 Web 与 Worker 才启动。`/health/` 是存活检查，并不代表模型、队列或数据库业务全部就绪。`maintenance` 每 60 秒回收超时任务和到期内容；不启动它时，worker 异常退出留下的运行中调用会一直占用该模型配置的并发槽位。
 
 首次创建 AI 运维租户和管理员（交互密码不写入命令行）：
 

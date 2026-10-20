@@ -72,6 +72,7 @@ class IndexView(AIView):
     """提供模块启用状态、使用说明和接口入口。"""
     def get(self, request):
         return response({'enabled': enabled(), 'can_manage': can_manage(request.user),
+                         'can_manage_knowledge': request.user.is_superuser or request.user.has_perm('ai.manage_knowledge'),
                          'notice': '分析所需的文本将发送至配置的外部模型服务；仅解析文字，不分析图片。DOCX 仅含正文文字，结果需人工核对。',
                          'business_connected': False, 'protocols': ['chat_completions'], 'file_types': ['txt', 'pdf', 'docx'],
                          'endpoints': ['configurations/', 'scenarios/', 'tasks/', 'usage/']})
@@ -81,12 +82,12 @@ class ConfigurationListView(AIView):
     """管理员查询或新增当前租户的模型配置。"""
     def get(self, request):
         self.admin()
-        configs = ModelConfiguration.objects.filter(tenant_id=self.tenant_id).order_by('pk')
+        configs = ModelConfiguration.objects.filter(tenant_id=self.tenant_id, protocol='chat_completions').order_by('pk')
         return response(ConfigurationSerializer(configs, many=True).data)
 
     def post(self, request):
         self.admin()
-        serializer = ConfigurationSerializer(data=request.data)
+        serializer = ConfigurationSerializer(data=request.data, context={'tenant_id': self.tenant_id})
         serializer.is_valid(raise_exception=True)
         try:
             with transaction.atomic():
@@ -102,7 +103,7 @@ class ConfigurationDetailView(AIView):
     def configuration(self, pk, lock=False):
         """在当前租户范围内读取配置，需要修改时取得行锁。"""
         self.admin()
-        queryset = ModelConfiguration.objects.filter(tenant_id=self.tenant_id, pk=pk)
+        queryset = ModelConfiguration.objects.filter(tenant_id=self.tenant_id, pk=pk, protocol='chat_completions')
         obj = (queryset.select_for_update() if lock else queryset).first()
         if obj is None:
             raise AIError('configuration_unavailable', '配置不存在或无权访问。', 404)
@@ -114,7 +115,7 @@ class ConfigurationDetailView(AIView):
     def patch(self, request, pk):
         try:
             with transaction.atomic():
-                serializer = ConfigurationSerializer(self.configuration(pk, lock=True), data=request.data, partial=True)
+                serializer = ConfigurationSerializer(self.configuration(pk, lock=True), data=request.data, partial=True, context={'tenant_id': self.tenant_id})
                 serializer.is_valid(raise_exception=True)
                 serializer.save()
         except IntegrityError:
@@ -158,7 +159,7 @@ class ScenarioListView(AIView):
         serializer = ScenarioSettingSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        if not ModelConfiguration.objects.filter(tenant_id=self.tenant_id, pk=data['configuration_id']).exists():
+        if not ModelConfiguration.objects.filter(tenant_id=self.tenant_id, pk=data['configuration_id'], protocol='chat_completions').exists():
             raise AIError('configuration_unavailable', '配置不存在或无权访问。', 404)
         item, _ = ScenarioSetting.objects.update_or_create(tenant_id=self.tenant_id, scenario=data['scenario'],
             defaults={'configuration_id': data['configuration_id'], 'is_enabled': data.get('is_enabled', True)})
