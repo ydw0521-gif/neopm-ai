@@ -44,6 +44,13 @@ def systems_for(user):
                 'loki_tenant': entry['loki_tenant'], 'tenant_mode': mode}
     except (ValueError, KeyError, TypeError):
         raise ImproperlyConfigured('集中日志来源配置无效。') from None
+    from .source_models import DockerLogSource, FileLogSource
+    for source in FileLogSource.objects.filter(is_enabled=True):
+        if source.pk not in result:
+            result[source.pk] = source.system()
+    for source in DockerLogSource.objects.filter(is_enabled=True):
+        if source.pk not in result:
+            result[source.pk] = source.system()
     return result
 
 
@@ -158,7 +165,7 @@ class LogSystemsView(OpsView):
     def get(self, request):
         systems = systems_for(request.user)
         return Response({'result': '1', 'data': {'items': [
-            {key: value for key, value in system.items() if key != 'loki_tenant'} for system in systems.values()]}})
+            {key: value for key, value in system.items() if key in ('id', 'name', 'backend', 'tenant_mode')} for system in systems.values()]}})
 
 
 class CentralLogView(OpsView):
@@ -169,12 +176,22 @@ class CentralLogView(OpsView):
         query.is_valid(raise_exception=True)
         values = query.validated_data
         system = systems_for(request.user).get(values['system'])
-        if not system or system['backend'] != 'loki':
+        if not system or system['backend'] not in ('loki', 'file', 'docker'):
             raise ValidationError('日志系统不存在或未接入集中日志。')
         end = values.get('date_to', timezone.now())
         start = values.get('date_from', end - timedelta(hours=24))
         if start > end or end - start > timedelta(days=31):
             raise ValidationError('时间范围须按先后排列，单次查询最多 31 天。')
+        if system['backend'] in ('file', 'docker'):
+            from .file_sources import FileSourceError, read_files
+            from .docker_sources import DockerSourceError, read_docker
+            reader = read_docker if system['backend'] == 'docker' else read_files
+            try:
+                result = reader(system, values, start, end, values['limit'])
+            except (FileSourceError, DockerSourceError) as error:
+                return Response({'result': '0', 'message': str(error)}, status=503)
+            return Response({'result': '1', 'data': {**result, 'limit': values['limit'],
+                'system': system['id'], 'date_from': start, 'date_to': end}})
         epoch = datetime(1970, 1, 1, tzinfo=dt_timezone.utc)
         def ns(value):
             delta = value - epoch

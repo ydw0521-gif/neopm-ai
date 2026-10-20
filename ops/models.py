@@ -1,3 +1,4 @@
+from .source_models import DockerLogSource, FileLogSource
 import uuid
 from .alert_models import AlertRule, MonitorAlert  # 注册独立运维告警表。
 from django.db import models

@@ -1,5 +1,9 @@
 # neopm_ai · 独立 AI 服务
 
+> 同机 Docker 部署现优先使用[Docker 日志来源](docs/DOCKER_LOG_SOURCES.md)：页面选择项目/容器即可，无需配置文件目录。
+
+> 2026-10-20 新增[文件目录日志来源](docs/FILE_LOG_SOURCES.md)。可在页面配置各系统目录，无需业务容器采集标签或 Loki。
+
 从 `neopm_server/ai` 拆分的独立 Django 后端，前端位于同级 `neopm_ai_web`。本服务无需原业务项目即可启动、迁移和运行文本 / 文件分析，默认端口 8010。
 
 ## 已有能力

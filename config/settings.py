@@ -24,7 +24,10 @@ def flag(name, default=False):
 
 # 固定内网地址与系统列表，仅由部署配置提供；页面不接受查询服务器或 LogQL。
 OPS_LOKI_URL = option('OPS_LOKI_URL', '')
+OPS_DOCKER_URL = option('OPS_DOCKER_URL', 'unix:///var/run/docker.sock')
 OPS_LOG_SYSTEMS = option('OPS_LOG_SYSTEMS', '[]')
+# 页面只能在部署管理员授权的日志根目录内配置来源。
+OPS_LOG_ALLOWED_ROOTS = option('OPS_LOG_ALLOWED_ROOTS', json.dumps([str(BASE_DIR / '.local' / 'logs')]) if LOCAL_MODE else '[]')
 
 
 SECRET_KEY = option('DJANGO_SECRET_KEY')

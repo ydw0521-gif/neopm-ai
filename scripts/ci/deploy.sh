@@ -26,9 +26,22 @@ cp .release.env "$record_dir/previous.release.env"
 if [[ -f compose.yaml ]]; then cp compose.yaml "$record_dir/previous.compose.yaml"; fi
 install -m 600 "$source_dir/compose.yaml" compose.yaml
 export AI_APP_IMAGE
+log_source_mode="${LOG_SOURCE_MODE:-docker}"
+compose_files=(-f "$DEPLOY_DIR/compose.yaml")
+if [[ "$log_source_mode" == file || "$log_source_mode" == docker ]]; then
+  [[ "${INITIALIZE_OBSERVABILITY:-false}" != true ]] || { echo '直接读取模式无需初始化 Alloy/Loki'; exit 1; }
+  mkdir -p deploy
+  override_name="compose.$log_source_mode-logs.yml"
+  if [[ -f "deploy/$override_name" ]]; then cp "deploy/$override_name" "$record_dir/previous.$override_name"; fi
+  install -m 600 "$source_dir/deploy/$override_name" "deploy/$override_name"
+  compose_files+=(-f "$DEPLOY_DIR/deploy/$override_name")
+elif [[ "$log_source_mode" != loki ]]; then
+  echo 'LOG_SOURCE_MODE 只支持 docker、loki 或 file'; exit 1
+fi
+printf '%s\n' "$log_source_mode" > "$record_dir/log-source-mode.txt"
 compose() {
   docker compose --project-name neopm-ai --env-file "$DEPLOY_DIR/.env" \
-    --env-file "$DEPLOY_DIR/.release.env" -f "$DEPLOY_DIR/compose.yaml" "$@"
+    --env-file "$DEPLOY_DIR/.release.env" "${compose_files[@]}" "$@"
 }
 on_failure() {
   echo '后端发布未完成；未自动回滚数据库。请检查服务器 releases/ 与 backups/。'
@@ -50,9 +63,11 @@ if [[ "${INITIALIZE_OBSERVABILITY:-false}" == true ]]; then
   observability run --rm --no-deps alloy validate /etc/alloy/config.alloy
   observability up -d
 fi
-docker network inspect neopm-observability >/dev/null 2>&1 || {
+if [[ "$log_source_mode" == loki ]]; then
+  docker network inspect neopm-observability >/dev/null 2>&1 || {
   echo '集中日志网络不存在；首次部署请启用 INITIALIZE_OBSERVABILITY'; exit 1;
-}
+  }
+fi
 compose pull postgres redis
 compose up -d --no-build --wait --wait-timeout 180 postgres redis
 # 新部署也先备份基础库；已有库备份失败立即终止，不执行迁移。
@@ -72,5 +87,6 @@ printf 'AI_APP_IMAGE=%s\n' "$AI_APP_IMAGE" > .release.env.tmp
 mv .release.env.tmp .release.env
 cp .release.env "$record_dir/release.env"
 cp compose.yaml "$record_dir/compose.yaml"
+if [[ "$log_source_mode" == file || "$log_source_mode" == docker ]]; then cp "deploy/$override_name" "$record_dir/$override_name"; fi
 compose ps
 echo 'AI 后端发布完成，Web、数据库连接与 Worker ping 已检查。'

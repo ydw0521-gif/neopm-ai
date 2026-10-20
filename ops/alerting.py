@@ -30,6 +30,17 @@ def records_for(rule, system, start, end):
                      event_code=row.event_code, task_id=str(row.task_id) if row.task_id else '',
                      request_id=str(row.request_id) if row.request_id else '')
                 for row in queryset.order_by('-created_at', '-id')[:5000]]
+    if system['backend'] in ('file', 'docker'):
+        from .file_sources import read_files
+        from .docker_sources import read_docker
+        reader = read_docker if system['backend'] == 'docker' else read_files
+        result = reader(system, {'service': rule.service}, start, end, limit=5000)
+        if result['scan_truncated'] or result['has_more']:
+            # 不完整窗口不能被解释为成功恢复或漏执行。
+            raise ValueError('log_window_incomplete')
+        return [{'id': row['timestamp'], 'created_at': row['created_at'], 'level': row['level'],
+                 'event_code': row['event_code'], 'task_id': row['task_id'], 'request_id': row['request_id']}
+                for row in result['items'] if not rule.event_codes or row['event_code'] in rule.event_codes]
     values = {'scope': 'tenant' if system['tenant_mode'] == 'ai' else 'all', 'hide_reads': False, 'problems': False}
     if rule.service:
         values['service'] = rule.service
