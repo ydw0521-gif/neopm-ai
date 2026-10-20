@@ -96,3 +96,13 @@ docker compose -p neopm-ai --project-directory "$PWD" \
 本次本地验证记录见 [测试文档](../ai/docs/TEST_CASES.md)。本机没有 Docker/Jenkins，Shell/受控 Docker 替身的流程验证不代表真实镜像、Jenkins Declarative 校验或服务器发布通过。上线后仍需检查迁移、Web/Worker、页面 API、真实 Alloy/Loki 采集以及 [check_central_logs.py](../scripts/check_central_logs.py)。
 
 依据：[Jenkins Declarative Pipeline](https://www.jenkins.io/doc/book/pipeline/syntax/)、[Docker Compose up](https://docs.docker.com/reference/cli/docker/compose/up/)、[Compose 服务网络](https://docs.docker.com/compose/how-tos/networking/)。
+
+## 6. 源码漏提交导致测试启动失败（2026-10-20）
+
+本次 Jenkins 镜像构建成功，但测试启动报 `ModuleNotFoundError: No module named 'ai.knowledge'`。原因是引用知识库的现有文件已提交，而知识库目录、模型服务域名模块、合同输出解析模块及对应迁移等新增文件仍为 untracked；Docker 的 COPY 规则未排除这些模块。
+
+提交前检查 `git status --short`，将本次功能所需的新增源码、迁移和测试一并 `git add` 后再提交；`git commit -a` 不包含未跟踪的新文件。不要将开发 `.local`、虚拟环境或服务器 `.env` 加入仓库。修复提交到 Jenkins 使用的分支后重新构建；本次失败发生在 Test 阶段，Deploy 已跳过，没有执行服务器迁移或替换服务。
+
+验证应覆盖仅从 Git 文件生成的干净源码目录，并执行 Jenkins Test 阶段的三组测试及 `makemigrations --check --dry-run`，避免本机未跟踪文件掩盖源码不完整。该检查不代替真实 Linux Docker 构建和服务器发布验证。
+
+本次验证结果：仅从 Git 索引文件复制生成干净源码目录，ops/accounts 85 项、AI 核心 110 项、合同/知识库 153 项，共 348 项测试通过；迁移检查返回 No changes detected。验证在 Windows 本地虚拟环境运行，未连接外部模型，未执行真实 Linux Docker/Jenkins 构建或服务器发布。遗漏文件已加入暂存区，尚未提交或推送。
