@@ -143,7 +143,12 @@ def read_files(source, values, start, end, limit=100):
             fd = os.open(candidate, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0))
             with os.fdopen(fd, 'rb') as handle:
                 current = os.fstat(handle.fileno())
-                if not stat.S_ISREG(current.st_mode) or (before.st_ino, before.st_dev) != (current.st_ino, current.st_dev):
+                # Linux 在同目录 unlink 后常复用刚释放的 inode，仅比对 dev/ino 挡不住“扫描后被替换”。
+                # 日志只增不减：体积比扫描时小说明不是同一份内容，按旧大小算出的尾部偏移已不可信。
+                # 残余限制：替换文件更大且复用同一 inode 时，stat 层面无从分辨。
+                if (not stat.S_ISREG(current.st_mode)
+                        or (before.st_ino, before.st_dev) != (current.st_ino, current.st_dev)
+                        or current.st_size < before.st_size):
                     raise FileSourceError('日志文件轮转中，请重试。')
                 size = min(current.st_size, TAIL_BYTES, MAX_BYTES - read_bytes)
                 offset = max(0, current.st_size - size)

@@ -282,3 +282,12 @@ Embedding 调用复用安全网关、固定IP/TLS、额度/并发、计量及日
 任务列表的“业务场景”列出现空白：三条 `contract_autofill` 任务在库内场景码正常，但前端 `src/lib/format.js` 自行维护了一份只含两个场景的码值表，取不到名字就渲染成空；`GET /api/ai/scenarios/` 又按设计跳过 `backend_only` 场景（见 `docs/CONTRACT_AUTOFILL_BACKEND.md`），前端拿不到第三项。同一根因还导致任务详情弹窗标题为空、任务搜索拼不进场景名、用量页场景筛选下拉缺项。
 
 改为后端唯一决定场景名：`TaskSerializer` 新增 `scenario_name`，取自场景注册表，码值已下线时回落为码值本身而不为空，覆盖任务受理、详情、列表、取消和重试全部出口。前端三处改用 `scenarioLabel()` 优先取 `scenario_name`，本地码值表仅兜底旧响应并补齐 `contract_autofill`。`include_backend_only` 语义未改动。新增1项回归，AI 模块110项、PostgreSQL 口径230项通过；前端26项单测与40模块生产构建通过，浏览器实测见 `ai/docs/TEST_CASES.md`。
+
+
+## 2026-10-20 修复文件日志“扫描后被替换”守卫在 Linux 失效
+
+Jenkins 构建 `ops.test_file_sources.test_scanned_file_replaced_before_open_is_rejected` 失败（`FileSourceError not raised`），本地全绿。根因是 `ops/file_sources.py` 打开后的复核只比对 `(st_ino, st_dev)`：Linux 在同目录 `unlink` 后常复用刚释放的 inode，此时设备号与 inode 都与扫描时一致，守卫没有其余判据，会把替换后的文件当作原文件读出。用强制同 inode 的对照实验证实：不同 inode 抛错，同 inode 不抛错且替换内容进入结果。
+
+复核条件增加“体积不得比扫描时更小”：日志只增不减，变小即说明不是同一份内容，按旧大小算出的尾部偏移已不可信，统一按“日志文件轮转中，请重试”交由调用方重试。新增2项回归——原地截断（同 inode，只有新判据能挡）与扫描后追加（体积变大不得误判）。补的截断用例在退回修复前会复现出与 CI 相同的 `FileSourceError not raised`，修复后通过。残余限制已写入代码与文档：替换文件更大且复用同一 inode 时 stat 层无从分辨。
+
+行为变化：使用 `copytruncate` 且截断恰好发生在单次请求的扫描与打开之间时，由原来的静默读截断尾部改为提示重试；跨刷新的截断轮转仍照常支持。`ops accounts` 99项、`ai.tests` 110项、`contract_tests` 153项通过。另记录一条既有偶发用例，见 `ai/docs/TEST_CASES.md`。

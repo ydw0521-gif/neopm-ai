@@ -179,6 +179,31 @@ class FileSourceTests(TestCase):
             with self.assertRaises(FileSourceError):
                 read_files(source, {}, self.now - timedelta(days=1), timezone.now())
 
+    def test_file_truncated_between_scan_and_open_is_rejected(self):
+        """原地截断（copytruncate 轮转，以及 Linux 复用 inode 的替换）dev/ino 都不变，只能靠“日志只增不减”挡住。"""
+        source = self.create().system()
+        self.write()
+        real_open = os.open
+        def truncate(path, flags):
+            path.write_text('outside-private-marker\n')
+            return real_open(path, flags)
+        with patch('ops.file_sources.os.open', side_effect=truncate):
+            with self.assertRaises(FileSourceError):
+                read_files(source, {}, self.now - timedelta(days=1), timezone.now())
+
+    def test_appended_file_between_scan_and_open_is_still_read(self):
+        """日志在扫描后继续追加是正常场景，体积变大不能被上面的守卫误判为替换。"""
+        source = self.create().system()
+        self.write()
+        real_open, original = os.open, (self.directory / 'app.log').read_text(encoding='utf8')
+        def append(path, flags):
+            path.write_text(original + json.dumps({'created_at': self.now.isoformat(),
+                'message': 'appended-marker', 'level': 'INFO'}) + '\n', encoding='utf8')
+            return real_open(path, flags)
+        with patch('ops.file_sources.os.open', side_effect=append):
+            result = read_files(source, {}, self.now - timedelta(days=1), timezone.now())
+        self.assertEqual([event['message'] for event in result['items']], ['crm-only-marker', 'appended-marker'])
+
     def test_file_events_feed_alerts_and_incomplete_window_never_recovers(self):
         source = self.create().system()
         self.write(level='ERROR', event_code='sync.failed')

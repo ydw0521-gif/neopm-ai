@@ -242,3 +242,17 @@ contract_tests 使用 config.contract_test_settings，46项隔离用例通过；
 上节 46 片段索引已被标题感知分段重建为 110 片段（版本 v2 已发布，切分配置 `markdown/700/80/层级2`），同一份手册、同样问句在 PostgreSQL + pgvector 上复测：默认 `Top 6 / 0.30 / 0.35 / 0.70` 下五条问句首条全部命中正确小节——“非标发票怎么录入？”0.8792、“收据怎么录入”0.7978、“内部结算发票无法识别怎么办”0.8111、“上海公路桥梁（集团）有限公司的税号是多少”0.7246（首条即税号表节）、“发票识别后提示461错误怎么办”0.9156；无关问句“明天上海会不会下雨”**召回 0 条**。
 
 因此 2026-10-19 那条“默认双闸门会放行无关问句、需同时提到 `语义0.45/关键词0.65`”的结论只在旧的定长窗口分段上成立，不应继续作为现行索引的调参依据；复测中该组参数唯一的可见作用是把税号问句召回从 6 条压到 2 条（首条不变），存在误伤尾部可用候选的风险。库内检索参数仍保持默认值未写回。本次共新增 19 次 `knowledge_embedding` 计费调用（67 → 86），仍不构成检索质量验收，黄金集评测集待建。
+
+## 2026-10-20：文件日志替换守卫的 Linux 分支
+
+CI 失败用例 `ops.test_file_sources.test_scanned_file_replaced_before_open_is_rejected` 的根因用对照实验确认（脚本 `.local/toctouproof.py`，输出 `.local/toctou-out.txt`）：强制 `fstat` 报不同 inode 时抛 `FileSourceError`（Windows 实际行为），强制报相同 inode 时不抛错且替换内容进入结果（Linux 复用 inode 的实际行为）。
+
+新增2项回归：`test_file_truncated_between_scan_and_open_is_rejected`（原地截断，dev/ino 完全不变，只有“体积只增不减”判据能挡）与 `test_appended_file_between_scan_and_open_is_still_read`（扫描后追加不得被误判为替换）。A/B 验证：把 `ops/file_sources.py` 临时退回修复前，截断用例复现出与 CI 一字不差的 `FileSourceError not raised`，而原有那条在 Windows 上仍为绿——说明修复前的用例集只覆盖了平台巧合。
+
+运行：`ops accounts` 99项、`ai.tests` 110项、`contract_tests` 153项通过；Linux 容器内的实际路径仍需在 CI 复验。
+
+## 已知偶发用例（先记录，未修）
+
+`ops.test_file_sources.test_tail_limits_partial_line_and_file_count_report_incomplete` 偶发失败于 `assertTrue(any('fresh' in ...))`，与本次改动无关：退回 HEAD 版本连跑 6 次同样红 1 次；单跑该用例 25 次红 1 次；而直接调用 `read_files` 复现同样输入 41 次 0 失败（探针 `.local/tailflaky.py`）。因此竞态不在 `read_files` 的语义里，而在该用例自身的取时方式——纯文本行的时间戳取自文件 mtime，查询窗口 `end` 又是调用时现取的 `timezone.now()`，两者相差仅 2–3 ms，落在边界时该行会被时间过滤掉。另需注意 Windows 下 `Path.write_text` 会把 `\n` 转成 `\r\n`（该文件实际 330 字节而非 299），100 字节尾部窗口切到的行边界与直觉不同。
+
+建议修法（待确认）：窗口 `end` 改用 `self.now + timedelta(minutes=5)` 之类的确定余量，或该用例改为断言解析出的消息集合而不依赖时间窗口；不要靠重跑掩盖。
