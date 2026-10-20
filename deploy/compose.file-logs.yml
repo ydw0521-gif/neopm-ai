@@ -1,0 +1,32 @@
+# 与根 compose.yaml 合并使用；不需要 Loki/Alloy，不修改其他业务项目。
+x-file-environment: &file-environment
+  OPS_LOKI_URL: ""
+  OPS_LOG_SYSTEMS: "[]"
+  OPS_LOG_INDEX_ENABLED: "true"
+  OPS_LOG_ALLOWED_ROOTS: '["/host-logs"]'
+
+x-file-volumes: &file-volumes
+  - type: bind
+    source: ${FILE_LOG_HOST_ROOT:?请设置宿主机已有日志根目录}
+    target: /host-logs
+    read_only: true
+    bind:
+      create_host_path: false
+
+services:
+  backend:
+    environment: *file-environment
+    volumes: *file-volumes
+  worker:
+    environment: *file-environment
+  alerts:
+    environment: *file-environment
+    volumes: *file-volumes
+  maintenance:
+    environment: *file-environment
+
+networks:
+  logs:
+    external: false
+    name: neopm-file-logs
+    internal: true

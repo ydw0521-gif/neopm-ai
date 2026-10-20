@@ -1,0 +1,35 @@
+# 同机 Docker 日志模式，与根 compose.yaml 一起使用。
+x-docker-log-environment: &docker-log-environment
+  OPS_LOKI_URL: ""
+  OPS_LOG_SYSTEMS: "[]"
+  OPS_LOG_INDEX_ENABLED: "true"
+  OPS_DOCKER_URL: unix:///var/run/docker.sock
+
+x-docker-socket: &docker-socket
+  - type: bind
+    source: /var/run/docker.sock
+    target: /var/run/docker.sock
+    read_only: true
+    bind:
+      create_host_path: false
+
+services:
+  backend:
+    environment: *docker-log-environment
+    volumes: *docker-socket
+    # 应用保持非 root，补充宿主机 socket 所属组。
+    group_add: ["${DOCKER_SOCKET_GID:?请在服务器.env设置docker.sock的组ID}"]
+  alerts:
+    environment: *docker-log-environment
+    volumes: *docker-socket
+    group_add: ["${DOCKER_SOCKET_GID:?请在服务器.env设置docker.sock的组ID}"]
+  worker:
+    environment: *docker-log-environment
+  maintenance:
+    environment: *docker-log-environment
+
+networks:
+  logs:
+    external: false
+    name: neopm-docker-logs
+    internal: true
