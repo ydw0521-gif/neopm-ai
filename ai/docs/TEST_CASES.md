@@ -256,3 +256,20 @@ CI 失败用例 `ops.test_file_sources.test_scanned_file_replaced_before_open_is
 `ops.test_file_sources.test_tail_limits_partial_line_and_file_count_report_incomplete` 偶发失败于 `assertTrue(any('fresh' in ...))`，与本次改动无关：退回 HEAD 版本连跑 6 次同样红 1 次；单跑该用例 25 次红 1 次；而直接调用 `read_files` 复现同样输入 41 次 0 失败（探针 `.local/tailflaky.py`）。因此竞态不在 `read_files` 的语义里，而在该用例自身的取时方式——纯文本行的时间戳取自文件 mtime，查询窗口 `end` 又是调用时现取的 `timezone.now()`，两者相差仅 2–3 ms，落在边界时该行会被时间过滤掉。另需注意 Windows 下 `Path.write_text` 会把 `\n` 转成 `\r\n`（该文件实际 330 字节而非 299），100 字节尾部窗口切到的行边界与直觉不同。
 
 建议修法（待确认）：窗口 `end` 改用 `self.now + timedelta(minutes=5)` 之类的确定余量，或该用例改为断言解析出的消息集合而不依赖时间窗口；不要靠重跑掩盖。
+
+## 2026-10-20：部署前置校验
+
+`bash -n scripts/ci/deploy.sh` 通过。`dotenv_value()` 用抽取真实函数体的方式单测（`.local/dotenvtest.sh`）：`export KEY = 42␠␠␠` 取到 `42`（先去两端空白再去引号）、`QUOTED="hello world"` 取到含空格的值、缺失键取到空、注释行不算、空值不被误判为数字、相对路径被拒。
+
+端到端用桩工具（`docker`/`flock`/`install`）在临时部署目录跑真实 `deploy.sh`（`.local/deployguard.sh`），逐例记录退出码与副作用：
+
+| 用例 | 结果 | compose 被覆盖 | releases 目录 |
+| --- | --- | --- | --- |
+| docker 模式·GID 为空 | 拒绝，报错含 `stat -c %g` | 否 | 否 |
+| docker 模式·未写该键 | 拒绝 | 否 | 否 |
+| docker 模式·GID 非数字 | 拒绝 | 否 | 否 |
+| file 模式·根目录不存在 | 拒绝 | 否 | 否 |
+| 非法 `LOG_SOURCE_MODE` | 拒绝 | 否 | 否 |
+| docker 模式·GID 合法 | 通过前置校验继续后续步骤（桩环境在备份处停止） | 是 | 是 |
+
+关键点是所有被拒用例的“compose 被覆盖=否、releases 目录=否”，即校验失败时部署目录与服务器状态完全未变。真实服务器上 `compose config`、备份、迁移与 `up` 仍需按发布流程验证，桩测试不能替代。

@@ -291,3 +291,10 @@ Jenkins 构建 `ops.test_file_sources.test_scanned_file_replaced_before_open_is_
 复核条件增加“体积不得比扫描时更小”：日志只增不减，变小即说明不是同一份内容，按旧大小算出的尾部偏移已不可信，统一按“日志文件轮转中，请重试”交由调用方重试。新增2项回归——原地截断（同 inode，只有新判据能挡）与扫描后追加（体积变大不得误判）。补的截断用例在退回修复前会复现出与 CI 相同的 `FileSourceError not raised`，修复后通过。残余限制已写入代码与文档：替换文件更大且复用同一 inode 时 stat 层无从分辨。
 
 行为变化：使用 `copytruncate` 且截断恰好发生在单次请求的扫描与打开之间时，由原来的静默读截断尾部改为提示重试；跨刷新的截断轮转仍照常支持。`ops accounts` 99项、`ai.tests` 110项、`contract_tests` 153项通过。另记录一条既有偶发用例，见 `ai/docs/TEST_CASES.md`。
+
+
+## 2026-10-20 部署前置校验缺项
+
+Jenkins 构建 #9 测试全绿后卡在 Deploy：`deploy/compose.docker-logs.yml` 用 `${DOCKER_SOCKET_GID:?}` 引用 docker.sock 组ID，而 `.env.example` 出厂该项为空，`LOG_SOURCE_MODE` 默认又是 `docker`，于是 `compose config` 插值失败。失败点位于 `deploy.sh` 的 `compose config --quiet`，此时 pull、备份、迁移和 `up` 都还没执行，服务器容器与数据库未受影响，但部署目录的 `compose.yaml` 与 override 已被 `install` 覆盖，`.release.env` 仍指向旧镜像，形成“新配置 + 旧镜像”的不一致窗口。
+
+把校验前移到覆盖任何文件之前：新增 `dotenv_value()` 只按键取 `.env` 中最后一次非注释赋值（不 source，避免执行部署配置内容，并处理行尾空格与引号），在 `mkdir` 发布记录前校验 `LOG_SOURCE_MODE` 取值、docker 模式的 `DOCKER_SOCKET_GID` 为纯数字、file 模式的 `FILE_LOG_HOST_ROOT` 为已存在的绝对路径，报错直接给出取 GID 的命令。原先靠 `elif` 兜底的模式校验随之删除，避免两处判断漂移。`docs/JENKINS.md` 的 `.env` 必需项表补上这两个变量——此前只列了六项，而默认模式必需的 `DOCKER_SOCKET_GID` 缺席，是本次踩坑的直接原因。

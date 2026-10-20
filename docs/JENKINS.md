@@ -31,6 +31,10 @@ sudo install -d -m 750 -o jenkins -g jenkins /opt/apps/neopm_ai /opt/apps/neopm_
 | `DJANGO_ALLOWED_HOSTS` | 实际 AI 域名，多个用逗号分隔 |
 | `AI_ENABLED` | 首次日志实验可用 `false` |
 | `AI_ALLOWED_MODEL_HOSTS` | 启用模型后配置允许访问的服务域名 |
+| `DOCKER_SOCKET_GID` | `LOG_SOURCE_MODE=docker`（默认模式）必填：`docker.sock` 的数字组ID，用 `stat -c %g /var/run/docker.sock` 获取。`.env.example` 出厂为空，留空或写非数字都会在部署前置校验失败 |
+| `FILE_LOG_HOST_ROOT` | `LOG_SOURCE_MODE=file` 必填：宿主机已存在的绝对日志根目录 |
+
+`scripts/ci/deploy.sh` 在覆盖部署目录的 Compose 文件、创建发布记录之前就会校验上述两项与 `LOG_SOURCE_MODE` 取值，校验失败时服务器配置与运行中的容器都不受影响；不要靠 `docker compose up` 手工绕过校验。
 
 `DB_NAME`、`DB_USER` 如需定制，应首次部署前确定，之后不能把修改变量当作数据库迁移。Compose 固定使用 AI 自己的 PostgreSQL、Redis 和集中日志来源，不接 Our 数据库。建议用示例文档里的 URL-safe 随机密钥；dotenv 含 `$` 的值应按 Compose 规则使用单引号，避免被解释为变量。`.env` 权限为 600，保留在服务器，不提交 Git、不归档 Jenkins、不复制开发 `.local`。
 
