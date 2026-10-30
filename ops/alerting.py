@@ -7,7 +7,8 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from .alert_models import AlertRule, MonitorAlert
-from .central import build_query, event_data, fetch_loki, literal, systems_for
+from .central import systems_for
+from .docker_sources import read_docker
 from .models import RuntimeLog
 
 
@@ -30,51 +31,23 @@ def records_for(rule, system, start, end):
                      event_code=row.event_code, task_id=str(row.task_id) if row.task_id else '',
                      request_id=str(row.request_id) if row.request_id else '')
                 for row in queryset.order_by('-created_at', '-id')[:5000]]
-    if system['backend'] in ('file', 'docker'):
-        from .file_sources import read_files
-        from .docker_sources import read_docker
-        reader = read_docker if system['backend'] == 'docker' else read_files
-        result = reader(system, {'service': rule.service}, start, end, limit=5000)
-        if result['scan_truncated'] or result['has_more']:
-            # 不完整窗口不能被解释为成功恢复或漏执行。
-            raise ValueError('log_window_incomplete')
-        return [{'id': row['timestamp'], 'created_at': row['created_at'], 'level': row['level'],
-                 'event_code': row['event_code'], 'task_id': row['task_id'], 'request_id': row['request_id']}
-                for row in result['items'] if not rule.event_codes or row['event_code'] in rule.event_codes]
-    values = {'scope': 'tenant' if system['tenant_mode'] == 'ai' else 'all', 'hide_reads': False, 'problems': False}
-    if rule.service:
-        values['service'] = rule.service
-    query = build_query(system, values, rule.tenant_id)
-    if rule.event_codes:
-        # 只接受服务端验证过的事件名，不接收浏览器 LogQL。
-        if ' | json' not in query:
-            query += ' | json | __error__=""'
-        query += ' | (' + ' or '.join('event_code=' + literal(code) for code in rule.event_codes) + ')'
-    params = {'query': query, 'start': str(int(start.timestamp() * 1000000) * 1000),
-              'end': str(int(end.timestamp() * 1000000) * 1000), 'direction': 'backward', 'limit': 5000}
-    streams = fetch_loki(params, system['loki_tenant'])
-    if not isinstance(streams, list):
-        raise ValueError('invalid_streams')
+    if system['backend'] != 'docker':
+        raise ValueError('source_unavailable')
+    result = read_docker(system, {'service': rule.service}, start, end, limit=5000)
+    if result['scan_truncated'] or result['has_more']:
+        raise ValueError('log_window_incomplete')
     rows = []
-    for stream in streams:
-        if stream['stream'].get('system') != system['id']:
+    for row in result['items']:
+        if row['system'] != system['id'] or (rule.service and row['service'] != rule.service):
             continue
-        for stamp, line, *_ in stream['values']:
-            event = event_data(stamp, line, stream['stream'], system)
-            payload = event['payload']
-            # 在固定 Loki 空间之外再次核对系统、租户、事件和服务。
-            if system['tenant_mode'] == 'ai' and str(payload.get('tenant_id')) != str(rule.tenant_id):
-                continue
-            if rule.service and event['service'] != rule.service:
-                continue
-            if rule.event_codes and event['event_code'] not in rule.event_codes:
-                continue
-            created = parse_datetime(event['created_at'])
-            if not start <= created <= end:
-                continue
-            rows.append({'id': event['timestamp'], 'created_at': event['created_at'], 'level': event['level'],
-                         'event_code': event['event_code'], 'task_id': event['task_id'], 'request_id': event['request_id']})
-    return sorted(rows, key=lambda row: (row['created_at'], row['id']), reverse=True)[:5000]
+        if rule.event_codes and row['event_code'] not in rule.event_codes:
+            continue
+        created = parse_datetime(row['created_at'])
+        if created is None or not start <= created <= end:
+            continue
+        rows.append({'id': row['timestamp'], **{key: row[key] for key in
+            ('created_at', 'level', 'event_code', 'task_id', 'request_id')}})
+    return rows
 
 
 def outcome(row):

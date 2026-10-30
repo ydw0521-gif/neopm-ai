@@ -354,3 +354,13 @@ class DownloadView(AIView):
         result['Content-Disposition'] = 'attachment; filename="knowledge-document' + ('.' + item.filename.rsplit('.', 1)[-1] if '.' in item.filename else '.txt') + '"'
         result['Cache-Control'] = 'private, no-store'
         return result
+
+
+class QueryView(AIView):
+    """供业务系统检索已发布知识；不能覆盖管理员检索参数。"""
+    def post(self, request):
+        class Query(Strict):
+            query = serializers.CharField(max_length=1000)
+            base_id = serializers.UUIDField(required=False)
+        values = checked(Query, request.data)
+        return response({'sources': services.search(request.user, self.tenant_id, **values)})

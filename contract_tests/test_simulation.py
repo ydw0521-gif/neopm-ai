@@ -17,7 +17,7 @@ from ai.models import AgentConversation, AnalysisTask, ContractDraft, ModelConfi
 from ai.scenarios import validate_output
 from ai.security import decrypt, encrypt
 from ops.models import RuntimeLog
-from ops.tests import indexed_events
+from contract_tests.helpers import indexed_events
 
 
 @override_settings(AI_CONTRACT_SIMULATION=True, LOCAL_MODE=True)

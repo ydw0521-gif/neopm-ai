@@ -122,7 +122,7 @@ def payload_for(record):
 class SafeJsonFormatter(logging.Formatter):
     def format(self, record):
         payload = payload_for(record)
-        # 顶层字段供 Alloy/Loki 等通用采集器解析，数据库仍复用原有元数据结构。
+        # 顶层字段用于 Docker 日志展示，数据库复用原有元数据结构。
         identity = {key: payload['metadata'][key] for key in ('system', 'service', 'environment', 'instance', 'category', 'step', 'step_label')}
         return json.dumps({**payload, **identity, 'schema_version': 1}, ensure_ascii=False, separators=(',', ':'))
 

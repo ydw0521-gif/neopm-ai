@@ -1,5 +1,7 @@
 from django.contrib.auth.models import AbstractUser
 from django.db import models
+from django.core.validators import MinValueValidator, MaxValueValidator
+import uuid
 
 
 class Tenant(models.Model):
@@ -15,3 +17,35 @@ class User(AbstractUser):
     """本服务独立账号，原系统 JWT 不默认视为本服务登录凭证。"""
     tenant = models.ForeignKey(Tenant, null=True, blank=True, on_delete=models.PROTECT)
     is_locked = models.BooleanField(default=False)
+    is_integration_identity = models.BooleanField(default=False, editable=False)
+
+
+class IntegrationClient(models.Model):
+    """每个接入系统绑定一个租户；密钥仅存哈希，轮换版本撤销已有令牌。"""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=100)
+    tenant = models.ForeignKey(Tenant, on_delete=models.PROTECT)
+    secret_hash = models.CharField(max_length=256, editable=False)
+    credential_version = models.PositiveIntegerField(default=0, editable=False)
+    scopes = models.JSONField(default=list)
+    is_active = models.BooleanField(default=True)
+    read_per_minute = models.PositiveIntegerField(default=300, validators=[MinValueValidator(1), MaxValueValidator(100000)])
+    write_per_minute = models.PositiveIntegerField(default=20, validators=[MinValueValidator(1), MaxValueValidator(10000)])
+    burst_per_second = models.PositiveIntegerField(default=10, validators=[MinValueValidator(1), MaxValueValidator(1000)])
+    max_concurrency = models.PositiveIntegerField(default=2, validators=[MinValueValidator(1), MaxValueValidator(20)])
+    max_pending = models.PositiveIntegerField(default=20, validators=[MinValueValidator(1), MaxValueValidator(1000)])
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        permissions = [('manage_integrations', 'Can manage system integration credentials')]
+
+
+class ExternalIdentity(models.Model):
+    """系统+外部用户映射到不可交互登录的独立账号，不按用户名合并。"""
+    client = models.ForeignKey(IntegrationClient, on_delete=models.PROTECT)
+    external_id = models.CharField(max_length=128)
+    user = models.OneToOneField(User, on_delete=models.PROTECT, related_name='external_identity')
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['client', 'external_id'], name='accounts_external_identity')]

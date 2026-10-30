@@ -1,110 +1,256 @@
-# neopm_ai · 独立 AI 服务
+# neopm_ai · AI 服务后端
 
-> 同机 Docker 部署现优先使用[Docker 日志来源](docs/DOCKER_LOG_SOURCES.md)：页面选择项目/容器即可，无需配置文件目录。
+独立 Django 服务，配套前端为同级项目 [neopm_ai_web](../neopm_ai_web/README.md)。生产部署使用同一台 Linux 服务器上的 Docker，支持 Jenkins 发布或 SSH 手动部署，前后端分别发布。
 
-> 2026-10-20 新增[文件目录日志来源](docs/FILE_LOG_SOURCES.md)。可在页面配置各系统目录，无需业务容器采集标签或 Loki。
+部署方式：[手动 Docker 部署（无需 Jenkins）](#manual-deploy) · [Jenkins 部署](#jenkins-deploy)
 
-从 `neopm_server/ai` 拆分的独立 Django 后端，前端位于同级 `neopm_ai_web`。本服务无需原业务项目即可启动、迁移和运行文本 / 文件分析，默认端口 8010。
+## 当前功能与边界
 
-## 已有能力
+- AI 业务助手：对话、上传合同、生成与核对合同录入草稿。
+- 合同提取和项目资料总结：支持文本、TXT、文字型 PDF、DOCX，提供异步任务、取消、重试及结果查看。
+- 知识库：资料解析、分段规则、Embedding 配置、版本发布和检索。
+- 模型与场景管理：模型服务域名、加密 API Key、连接测试、场景绑定和用量统计。
+- 独立账号、租户和 JWT 权限；运维账号可按授权切换租户。
+- 日志与告警：AI 自身运行日志、业务流程、同机 Docker 容器日志、告警规则及告警确认。
 
-- 通用 Chat Completions 模型配置、加密 API Key、场景绑定、连接测试及调用用量。
-- 合同信息提取、项目资料总结，支持文本及 TXT、文字型 PDF、DOCX。
-- 异步任务、来源校验、幂等、取消、有限重试、额度、并发限制及到期清理。
-- 独立用户、租户、JWT 登录及权限；不复用原系统签名密钥，不接受原系统 JWT 作为本服务身份。
+默认没有接入原业务系统的登录、项目/合同数据读取及正式合同保存接口。合同可分析和编辑草稿，创建真实业务单据需要实现并配置业务适配器；扫描件需先完成 OCR。模型调用与知识库向量化需要自行配置服务商，部署不会自动带入开发机的模型配置或凭证。
 
-原业务对象自动读取尚未接入：`source_type/source_id/attachment_ids` 保留协议位置，但默认明确拒绝。项目总结目前可提交项目资料文本或文件。业务系统接入契约见 [INTEGRATION.md](docs/INTEGRATION.md)。
+## 业务系统通过 API 接入
 
-## 本地运行（Windows / Python 3.10）
+管理员账号继续使用 `/api/auth/token/`。业务后端使用单独登记的 `client_id/client_secret`，通过 `/api/integration/token/` 换取 15 分钟系统令牌，再携带 `Authorization: Bearer <系统令牌>` 和 `X-External-User-Id` 调用分析、助手或知识检索接口；业务用户无需在 AI 服务注册或再次登录。系统令牌不能访问模型配置、运维或接入凭证管理接口。
 
-本次交付已准备 `.venv`、独立 Python 运行时及本地 SQLite 数据库，不使用原项目路径。
+系统凭证可按租户创建、轮换和停用，任务/对话按接入系统与外部用户隔离。频率、排队及并发保护使用 Redis 和 PostgreSQL 行锁；不设置每日调用量、Token 总量或费用上限，原 `call_limit` 仅保留兼容，已不阻断调用。Redis 不可用时 API 返回 503，不绕过限流。
 
-```powershell
-.venv/Scripts/python.exe -B scripts/init_local.py
-.venv/Scripts/python.exe -B manage.py migrate
-.venv/Scripts/python.exe -B manage.py bootstrap_admin
-.venv/Scripts/python.exe -B manage.py runserver 127.0.0.1:8010 --noreload
+完整请求示例、管理员操作、默认限流值及上线步骤见 [系统接入与接口保护](docs/PRD.md#system-integration-20261030)。本次仅新增后端管理 API，没有新增前端管理页面。
+
+## 部署结构
+
+```text
+浏览器 → 现有 HTTPS 反向代理 → 127.0.0.1:18081（前端 Nginx）
+                                      └─ /api/ → backend:8010
+                                                    ├─ PostgreSQL + pgvector
+                                                    ├─ Redis → worker
+                                                    └─ 宿主机 Docker 日志
 ```
 
-`bootstrap_admin` 不覆盖已有账号，不提供固定默认密码。首次交付生成的本地管理员凭证存于忽略的 `.local/admin_credentials.json`，只供本机查看；需要新账号时使用管理后台。此文件不是部署配置，不应共享。
+后端 Compose 项目名固定为 `neopm-ai`，创建网络 `neopm-ai_default`；前端独立项目 `neopm-ai-web` 加入该网络。数据库、Redis、后端 8010 均不发布宿主机端口。默认只有前端的 `127.0.0.1:18081` 供服务器上的反向代理访问。
 
-本地私有配置在 `.local/settings.json`，自动生成独立 Django 和 Fernet 密钥，初始 `AI_ENABLED=false`。实际分析前：
+| 服务 | 用途 |
+| --- | --- |
+| `postgres` / `redis` | 数据库存储与任务队列，使用持久数据卷 |
+| `migrate` | 发布时执行数据库迁移，完成后退出 |
+| `backend` / `worker` | API 服务；消费 `celery,knowledge` 两个队列 |
+| `alerts` | 每 60 秒扫描告警 |
+| `maintenance` | 单实例，每 60 秒回收超时任务及到期 AI 内容 |
 
-1. 设置 `AI_ALLOWED_MODEL_HOSTS` 为服务域名（逗号分隔，不含协议和路径）。
-2. 将 `AI_ENABLED` 改为 `true`，重启 Web 和 worker。
-3. 在前端模型配置页填入 HTTPS 基础地址、模型名及客户 API Key，再将场景绑定到配置。
-4. 启动 Redis 与 worker，或仅用于本地单人联调时显式开启下述同步模式。
+## 1. 准备服务器与配置
 
-支持思考模式的服务（例如当前 DeepSeek）可能默认先生成思考内容，占用输出预算。模型配置可选择“关闭思考”并启用“JSON 输出模式”（需服务支持），合同提取建议先用 4096 输出 Token 验证。默认选项不向其他兼容服务发送扩展参数。截断、思考无最终答案与空答案分别显示错误，失败响应中的有效 Token 用量也会记录。连接测试使用固定最小 JSON 请求，并遵循所配置输出预算。
+服务器需有 Docker Engine、Docker Compose 插件，以及 `bash`、`flock`、`install`、`curl`。使用 Jenkins 时，`ai-deploy` 节点必须操作这台服务器的 Docker daemon；执行账号需有 Docker 权限和部署目录写权限。镜像内安装 Python/Node 依赖，宿主机无需安装这些运行时。
 
-正常异步模式（另一个终端，Windows 使用 solo）：
+后端默认部署目录为 `/opt/apps/neopm_ai`，前端为 `/opt/apps/neopm_ai_web`；它们是持久部署目录，与 Jenkins 拉取源码的工作目录不同。以下仅在**首次部署**时，从后端源码目录执行，`jenkins` 换成实际发布账号：
 
-```powershell
-.venv/Scripts/python.exe -B -m celery -A config worker --pool=solo --loglevel=info
+```sh
+DEPLOY_USER=jenkins
+sudo install -d -m 700 -o "$DEPLOY_USER" -g "$(id -gn "$DEPLOY_USER")" /opt/apps/neopm_ai
+sudo install -m 600 -o "$DEPLOY_USER" -g "$(id -gn "$DEPLOY_USER")" .env.example /opt/apps/neopm_ai/.env
+stat -c %g /var/run/docker.sock
 ```
 
-无 Redis 的本地同步联调模式会在请求中执行模型调用，不适合长任务或生产，取消也无法及时响应；仍需真实模型配置：
+编辑服务器 `/opt/apps/neopm_ai/.env`，至少填写：
 
-```powershell
-$env:CELERY_TASK_ALWAYS_EAGER='true'
-$env:CELERY_BROKER_URL='memory://'
-.venv/Scripts/python.exe -B manage.py runserver 127.0.0.1:8010 --noreload
+| 配置项 | 填写方式 |
+| --- | --- |
+| `DJANGO_SECRET_KEY` | 独立随机密钥 |
+| `AI_ENCRYPTION_KEY` | Fernet 密钥，用于解密模型凭证等数据 |
+| `DB_PASSWORD` | 独立数据库密码 |
+| `DJANGO_ALLOWED_HOSTS` | 实际访问域名，多个域名用英文逗号分隔，不带协议和路径 |
+| `DOCKER_SOCKET_GID` | 上面 `stat` 输出的数字组 ID |
+| `AI_ENABLED` | 只使用日志可保持 `false`；使用模型分析和助手时设为 `true` |
+
+首次安装可用下面的命令生成前三项，手动填入服务器 `.env` 并妥善保存输出：
+
+```sh
+docker run --rm -i python:3.10-slim-bookworm python - <<'PY'
+import base64, secrets
+print('DJANGO_SECRET_KEY=' + secrets.token_urlsafe(48))
+print('AI_ENCRYPTION_KEY=' + base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())
+print('DB_PASSWORD=' + secrets.token_urlsafe(32))
+PY
 ```
 
-本机 AI 服务已切换到 PostgreSQL 16（`127.0.0.1:5434`，独立数据库/账号 `neopm_ai`）并启用 pgvector，连接配置保存在忽略的 `.local/settings.json`。默认数据库引擎为 PostgreSQL；SQLite 仅供显式隔离验证或历史数据迁移。迁移与验证记录见 [POSTGRES_LOCAL.md](docs/POSTGRES_LOCAL.md)。生产连接参数见 `.env.example`，Django 不会自动读取 `.env`。
+Compose 默认使用容器内 `postgres:5432` 和 `redis:6379`，保留示例中的数据库、队列地址即可。`OPS_DOCKER_URL` 保持 `unix:///var/run/docker.sock`。其他模型域名可在页面管理，也可用 `AI_ALLOWED_MODEL_HOSTS` 配置。
 
-新机器安装：创建 Python 3.10 虚拟环境，`python -m pip install -r requirements.txt`。依赖沿用拆分前的验证基线，本次未进行框架升级。
+已有部署应沿用原 `.env`，不要重新生成密钥或覆盖数据库密码；替换 `AI_ENCRYPTION_KEY` 会使旧密文无法解密。发布脚本不会覆盖服务器 `.env`。Django 本身不会自动加载 `.env`，这里由 Compose 注入配置。
 
-## API 与前端
+<a id="jenkins-deploy"></a>
 
-- `GET /health/`：无需登录的存活探针，不证明队列或模型就绪。
-- `POST /api/auth/token/`：本服务账号换取 JWT；`POST /api/auth/token/refresh/` 刷新。
-- `GET /api/auth/me/`：当前用户与租户信息。
-- `/api/ai/`：配置、场景、任务、取消 / 重试、结果及用量；完整接口见 [API.md](docs/API.md)。
+## 2. 使用 Jenkins 发布后端
 
-前端开发代理把 `/api` 转发到 8010；生产示例使用同源 Nginx 代理，不要求开放跨域。页面不会读取后端加密密钥。
+在 Jenkins 创建指向本后端仓库的 Pipeline，脚本路径为根目录 [Jenkinsfile](Jenkinsfile)。首次发布使用以下参数：
 
-## 测试与维护
+| 参数 | 默认值与说明 |
+| --- | --- |
+| 节点标签 | `ai-deploy`，须在目标 Docker 服务器上执行 |
+| `DEPLOY_DIR` | `/opt/apps/neopm_ai`，与准备配置的目录一致 |
+| `PRODUCTION_BRANCH` | `master`，实际为 `main` 时修改此参数 |
+| `DEPLOY_ENABLED` | `true`；关闭或分支不匹配时只测试和构建 |
 
-```powershell
-.venv/Scripts/python.exe -B -m django test ai.tests.test_module ai.tests.test_response_options --settings=ai.tests.settings --noinput
-.venv/Scripts/python.exe -B manage.py test accounts --settings=config.test_settings --noinput
-.venv/Scripts/python.exe -B manage.py makemigrations --check --dry-run
-.venv/Scripts/python.exe -B manage.py ai_maintenance
+流水线构建版本镜像并执行现有检查，再调用 [部署脚本](scripts/ci/deploy.sh)：启动数据库和 Redis → 备份数据库 → 执行迁移 → 更新 `backend/worker/alerts/maintenance` → 检查 Web、数据库连接和 worker。先等待后端 **Deploy 阶段成功**，再发布前端。
+
+脚本会自动部署 [Docker 日志覆盖配置](deploy/compose.docker-logs.yml)，给 `backend` 和 `alerts` 挂载宿主 Docker socket 并补充对应组权限。`DOCKER_SOCKET_GID` 缺失或不是数字会在发布前检查失败。
+
+根 `compose.yaml` 还保留联合部署的 `frontend` 服务，但这里的独立发布流程不会启动它。若旧部署已启动该服务，先停止旧前端释放 18081，再使用前端独立流水线；不要用两套 Compose 同时管理前端，也不要执行 `down -v` 删除数据卷。
+
+## 3. 首次创建账号
+
+后端首次发布成功后，在服务器执行：
+
+```sh
+cd /opt/apps/neopm_ai
+docker compose -p neopm-ai --env-file .env --env-file .release.env \
+  -f compose.yaml -f deploy/compose.docker-logs.yml \
+  exec backend python manage.py bootstrap_admin --tenant '运维租户' --username opsadmin
 ```
 
-原 66 项测试使用最小业务替身验证 AI 权限和执行规则，不能视为已对接原业务系统。独立账号与 API 测试使用本服务真实账号模型、内存 SQLite 和模拟模型响应。
+按提示输入两次密码。没有默认密码，也不会自动生成账号凭证文件；账号已存在时命令拒绝覆盖。已有账号可跳过这一步。超级管理员可管理模型、知识库及日志；为其他已有账号授予统一运维权限，可使用相同 Compose 命令前缀执行 `python manage.py grant_ops 用户名`。
 
-部署时由根 `compose.yaml` 的 `maintenance` 服务每分钟执行 `ai_maintenance --watch` 回收超时任务和到期内容；未启动该服务时须自行安排 cron 或 Celery Beat，否则 worker 异常退出留下的运行中调用会永久占用模型配置的并发槽位。手工单次执行仍使用 `manage.py ai_maintenance`。模型请求、正文及完整密钥不写入普通日志；输入与 API Key 加密，结果 JSON 尚未做应用层加密。真实服务商、PostgreSQL 并发和生产部署需分别验收。
+## 4. 发布前端与配置访问入口
 
-## 文档
+按 [前端 README](../neopm_ai_web/README.md) 运行前端 Jenkins 流水线，默认部署到 `/opt/apps/neopm_ai_web`，宿主端口为 `127.0.0.1:18081`。现有 HTTPS 反向代理将该站点请求转发到此地址，并保留实际访问的 `Host`；该域名必须在 `DJANGO_ALLOWED_HOSTS` 中。
 
-- [当前独立架构](docs/ARCHITECTURE.md)
-- [业务接入契约](docs/INTEGRATION.md)
-- [上传合同自动填单后端、接口及实际接入边界](docs/CONTRACT_AUTOFILL_BACKEND.md)
-- [拆分及原项目恢复记录](docs/EXTRACTION.md)
-- [总体目标设计](ai/docs/TARGET_ARCHITECTURE.md)
-- [原需求及历史记录](ai/docs/REQUIREMENTS.md)、[修改日志](ai/docs/CHANGELOG.md)、[测试用例](ai/docs/TEST_CASES.md)
+前端 Nginx 已将 `/api/` 转发至同机 Docker 网络的 `backend:8010`。无需向公网开放 8010、PostgreSQL 或 Redis。若反向代理自身运行在容器里，需配置它可达的前端容器网络地址；该容器内的 `127.0.0.1` 不代表宿主机。
 
-`ai/docs` 保留模块开发历史，其中嵌入式部署、原系统 JWT 和 `core` 直接读取描述仅适用于拆分前版本。当前部署与使用方式以本 README 和根 `docs` 为准。
-# 运维日志
+## 5. 登录后配置与确认
 
-新增运行日志页面与顶栏全局租户切换。先执行 `python manage.py migrate`；超级管理员可直接使用，其他统一运维账号执行 `python manage.py grant_ops 用户名` 授权。默认每进程 JSONL 文件位于 `.local/logs`，搜索索引保存至数据库。请安排每日执行 `python manage.py ops_cleanup_logs`，默认保留 14 天。权限、接口和配置见 [运行日志文档](docs/OPERATIONS_LOGS.md)。
+1. 打开部署域名，使用上一步账号登录。
+2. 需要 AI 功能时，确认服务器 `AI_ENABLED=true` 并重新发布后端；在“模型配置”填写服务地址、模型名、API Key，再配置场景模型。连接测试会实际调用服务商。
+3. 需要知识库时，配置 Embedding 服务，创建知识库、上传资料，等待解析和向量化完成后发布版本。
+4. 查看其他同机系统日志：进入“运行日志 → 日志来源”，选择 Docker Compose 项目/服务或容器，保存并测试来源，然后切换到该来源查看。无需修改被查看系统的 Compose；只能读取容器 stdout/stderr，应用只写入内部文件的内容不会自动出现。
 
-# 合同结果人工确认
+发布脚本已检查后端数据库和 worker；前端脚本会检查首页及 `/api/auth/me/` 未登录返回 `401`。部署后可在服务器再确认访问链路：
 
-合同提取 v3 对字段差异标记待确认，不因一项与原文表述不同丢弃整份结果。客户可勾选、编辑后生成待填数据；真正失败显示中文原因与建议。规则、数据边界及测试见 [合同确认文档](docs/CONTRACT_REVIEW.md)。
+```sh
+curl -I http://127.0.0.1:18081/
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18081/api/auth/me/
+```
 
-# 业务流程与 Docker 集中日志
+分别应为 `200` 和 `401`。这只表示页面与 API 代理可达，模型是否可用仍取决于配置和服务商。后端 `/health/` 是存活探针，前端未代理该路径。
 
-运行日志默认展示业务流程，能查看文件解析、模型调用和整理结果等步骤及失败位置，详情支持流程时间线。多个 Docker 系统的集中采集架构、标准输出配置和参考 Compose 见 [CENTRAL_LOGGING.md](docs/CENTRAL_LOGGING.md)。未配置集中来源时查询 AI 自身索引；按部署配置可分别查询 AI/Our 的 Loki 日志。代码已实现，本机尚未运行真实 Docker 采集。
+<a id="manual-deploy"></a>
 
-## 同机部署 AI 与 Our，按系统分别查看日志
+## 不使用 Jenkins：手动 Docker 部署
 
-新增根 `Dockerfile` / `compose.yaml`，前端从同级 `neopm_ai_web` 构建。两个应用独立部署，Alloy/Loki 为单独的日志基础设施 Compose；两条采集管道和 Loki 空间隔离，前端“日志系统”切换查询。无需部署 Grafana；未配置集中来源的本地环境继续原 AI 数据库日志页。
+直接 SSH 登录目标 Linux 服务器即可完成部署，无需安装或配置 Jenkins。下面使用现有 Bash 部署脚本；虽然脚本位于 `scripts/ci/`，但它不依赖 Jenkins。它负责数据库备份、迁移、启动服务和基本就绪检查。
 
-服务器目录、环境变量、首次管理员、启动顺序与真实采集验收见 [DEPLOY_TWO_SYSTEMS.md](docs/DEPLOY_TWO_SYSTEMS.md)。本地无 Docker，当前配置尚须目标服务器验证。测试日志不需要启用模型或配置模型 API Key。
+### 1. 准备源码和服务器配置
 
-## Jenkins 发布
+服务器需有 Docker Engine、Docker Compose 插件，以及 `bash`、`flock`、`install`、`curl`。当前操作账号需能执行 Docker 命令。将后端源码放到服务器，例如 `/srv/src/neopm_ai`；该源码目录与持久部署目录 `/opt/apps/neopm_ai` 分开保存。
 
-根目录新增 [Jenkinsfile](Jenkinsfile)，沿用服务器本机 Docker 发布；前端项目使用自己的 Jenkinsfile。部署目录默认 /opt/apps/neopm_ai，生产 .env 由服务器预先配置，流水线不覆盖。后端先在镜像内隔离测试，再备份数据库、迁移并更新 Web/Worker；首次可选初始化 Alloy/Loki。节点标签、生产分支、首次发布顺序和失败恢复见 [JENKINS.md](docs/JENKINS.md)。本机尚未运行真实 Jenkins/Docker。
+仅在首次新安装时执行以下准备命令；已有部署直接沿用部署目录和 `.env`，跳过创建步骤：
+
+```sh
+cd /srv/src/neopm_ai
+sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" /opt/apps/neopm_ai
+if [ ! -e /opt/apps/neopm_ai/.env ]; then
+  (umask 077; cp .env.example /opt/apps/neopm_ai/.env)
+fi
+stat -c %g /var/run/docker.sock
+```
+
+使用编辑器修改 `/opt/apps/neopm_ai/.env`：
+
+- 填入 `DJANGO_SECRET_KEY`、`AI_ENCRYPTION_KEY` 和 `DB_PASSWORD`。生成方式见上文“准备服务器与配置”，已有部署不要更换原值。
+- `DJANGO_ALLOWED_HOSTS` 填实际访问域名；只做服务器本地访问时可使用 `127.0.0.1,localhost`。
+- `DOCKER_SOCKET_GID` 填刚才 `stat` 输出的数字；`OPS_DOCKER_URL` 保持 `unix:///var/run/docker.sock`。
+- 需要 AI 助手与分析时设置 `AI_ENABLED=true`，仅查看日志可保持 `false`。
+- 数据库和 Redis 使用示例中的容器地址，无需在宿主机另外安装。
+
+### 2. 构建并部署后端
+
+在后端源码目录执行，每次使用新的镜像标签：
+
+```sh
+cd /srv/src/neopm_ai
+release_tag="manual-$(date +%Y%m%d%H%M%S)"
+docker build -t "neopm-ai:$release_tag" . && \
+  DEPLOY_DIR=/opt/apps/neopm_ai AI_APP_IMAGE="neopm-ai:$release_tag" \
+  bash scripts/ci/deploy.sh
+```
+
+等待脚本提示“AI 后端发布完成”。它会启动 PostgreSQL、Redis、API、worker、告警和维护服务，并自动接入同机 Docker 日志。后端不会开放宿主机 8010 端口，也不会在这一步启动前端。
+
+成功后，部署目录会有 `compose.yaml`、`deploy/compose.docker-logs.yml`、`.release.env`、`backups/` 和 `releases/`；其中 `.release.env` 由脚本生成，不需要手动创建。失败时先查看终端报错和后端容器日志，成功后再进行下面步骤。
+
+### 3. 创建首次登录账号
+
+```sh
+cd /opt/apps/neopm_ai
+docker compose -p neopm-ai --env-file .env --env-file .release.env \
+  -f compose.yaml -f deploy/compose.docker-logs.yml \
+  exec backend python manage.py bootstrap_admin --tenant '运维租户' --username opsadmin
+```
+
+按提示输入密码；已有账号跳过。该命令不覆盖已有账号，也没有默认密码。
+
+### 4. 部署前端并访问
+
+继续执行 [前端手动 Docker 部署](../neopm_ai_web/README.md#manual-deploy)。前端默认监听服务器 `127.0.0.1:18081`，再按前端 README 配置现有 HTTPS 入口、保留访问域名并完成登录。
+
+暂时没有 HTTPS 入口时，可在自己的电脑执行 SSH 隧道，用实际服务器账号和地址替换 `deploy@your-server`：
+
+```sh
+ssh -N -L 18081:127.0.0.1:18081 deploy@your-server
+```
+
+保持 SSH 连接，在电脑浏览器打开 `http://127.0.0.1:18081`。该方式无需把应用端口公开到公网。
+
+### 5. 后续升级
+
+将后端源码更新到要发布的版本，重新执行本节第 2 步构建和部署即可。沿用原 `.env`，无需重复创建账号或数据库；数据库备份和迁移仍由脚本执行。前端有修改时，再独立发布前端。
+
+不要执行不带服务名的后端根 `docker compose up`，它会同时启动联合部署的 `frontend`。如果已有旧前端占用 18081，可先停止旧服务：
+
+```sh
+cd /opt/apps/neopm_ai
+docker compose -p neopm-ai --env-file .env --env-file .release.env \
+  -f compose.yaml -f deploy/compose.docker-logs.yml stop frontend
+```
+
+只在确实由后端 Compose 启动过旧前端时执行。保留数据卷，日常状态、日志和失败处理见下文。
+
+
+## 日常维护与常见问题
+
+在后端部署目录可定义命令函数，避免漏掉日志覆盖文件或镜像版本：
+
+```sh
+cd /opt/apps/neopm_ai
+dc() {
+  docker compose -p neopm-ai --env-file .env --env-file .release.env \
+    -f compose.yaml -f deploy/compose.docker-logs.yml "$@"
+}
+dc ps
+dc logs --tail=100 backend worker alerts maintenance
+dc exec -T backend python manage.py ops_cleanup_logs
+```
+
+最后一条清理到期 AI 日志索引，默认保留 14 天，可安排每日执行；`maintenance` 的 AI 任务回收不替代日志清理。外部容器日志由各自 Docker 日志保留策略管理。
+
+| 现象 | 优先检查 |
+| --- | --- |
+| Jenkins 成功但页面未更新 | `Deploy` 是否被跳过，生产分支与 `DEPLOY_ENABLED` 是否匹配 |
+| 前端部署提示网络不存在 | 后端是否先成功发布，Docker daemon 是否为同一个 |
+| 页面可打开但 API 为 400/502 | 域名白名单、前端与后端网络、`backend` 状态 |
+| 任务长期等待 | `worker`、Redis 及 `celery,knowledge` 队列消费状态 |
+| Docker 日志来源不可用 | socket 是否存在、组 ID 是否正确、来源匹配的容器是否存在 |
+| AI 功能提示未启用/未配置 | `AI_ENABLED`、模型及场景配置、服务域名和 API Key |
+
+每次后端发布的数据库备份在部署目录 `backups/`，版本和旧 Compose 记录在 `releases/`。发布失败不会自动回滚数据库；根据迁移情况审查备份及版本后再恢复，不能只换旧镜像就假定恢复完成。
+
+## 文档维护
+
+README 维护当前功能和可执行部署步骤。详细需求、接口、设计以及历史记录只保留以下三个文件；后续在对应文件末尾追加带日期条目，不新增专题文档，冲突时以较新的条目为准。
+
+- [PRD](docs/PRD.md)
+- [修改记录](docs/修改记录.md)
+- [测试记录](docs/测试记录.md)

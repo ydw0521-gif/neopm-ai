@@ -29,7 +29,7 @@ class ModelConfiguration(TenantRecord):
     thinking_mode = models.CharField(max_length=12, default='default',
         choices=[('default', '服务默认'), ('disabled', '关闭'), ('enabled', '开启')])
     json_mode = models.BooleanField(default=False)  # 仅在服务明确支持 JSON Object 输出时启用。
-    call_limit = models.PositiveIntegerField(default=1000)  # 配置生命周期内的调用尝试上限。
+    call_limit = models.PositiveIntegerField(default=0)  # 兼容旧字段，已停止按累计调用量阻断。
     calls_used = models.PositiveIntegerField(default=0)  # 含连接测试、失败调用和重试。
     max_concurrency = models.PositiveIntegerField(default=2)
 

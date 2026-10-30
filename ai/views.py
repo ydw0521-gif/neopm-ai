@@ -7,7 +7,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.renderers import JSONRenderer
 from rest_framework.views import APIView
-from rest_framework_simplejwt.authentication import JWTAuthentication
+from .system_access import GatewayAuthentication, throttle_user
 
 from ops.events import emit, update_context
 from ops.exchanges import request_snapshot
@@ -27,7 +27,7 @@ def response(data=None, status=200, **extra):
 
 class AIView(APIView):
     """AI 接口基类，统一 JWT 认证、租户识别、管理权限和异常脱敏。"""
-    authentication_classes = (JWTAuthentication,)
+    authentication_classes = (GatewayAuthentication,)
     permission_classes = (IsAuthenticated,)
     parser_classes = (JSONParser, MultiPartParser, FormParser)
     renderer_classes = (JSONRenderer,)
@@ -41,6 +41,7 @@ class AIView(APIView):
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
+        throttle_user(request)
         self.tenant_id = tenant_for(request.user, request.headers.get('Tenant-Id'))
         request._request.ops_tenant_id = self.tenant_id
         update_context(tenant_id=self.tenant_id, actor_id=request.user.pk, task_id=kwargs.get('task_id'))
@@ -51,14 +52,18 @@ class AIView(APIView):
 
     def finalize_response(self, request, response, *args, **kwargs):
         # 复用业务解析结果，避免为了日志提前消费 multipart 上传内容。
-        request_snapshot(request)
+        if response.status_code != 429:
+            request_snapshot(request)
         return super().finalize_response(request, response, *args, **kwargs)
 
     def handle_exception(self, exc):
         if isinstance(exc, AIError):
             emit('api.rejected', level='WARNING', error_code=exc.code, http_status=exc.status)
-            return Response({'result': '0', 'code': exc.code, 'message': exc.message,
+            result = Response({'result': '0', 'code': exc.code, 'message': exc.message,
                              'client_msg': exc.message, 'data': None}, status=exc.status)
+            if exc.status == 429:
+                result['Retry-After'] = '5'
+            return result
         try:
             return super().handle_exception(exc)
         except Exception as error:

@@ -317,15 +317,17 @@ class ModuleTests(TestCase):
             services.run_task(str(task.pk))
         self.assertEqual(call.call_count, 1)
 
-    def test_call_limit_blocks_provider(self):
+    def test_legacy_call_limit_no_longer_blocks_provider(self):
         self.configuration.call_limit = 0
         self.configuration.save()
         task = self.make_task()
-        with patch('ai.services.provider.complete') as call:
+        with patch('ai.services.provider.complete', side_effect=AIError('fixture_called', '受控模型响应', 503)) as call:
             services.run_task(str(task.pk))
-        call.assert_not_called()
+        call.assert_called_once()
         task.refresh_from_db()
-        self.assertEqual(task.error_code, 'call_limit')
+        self.assertEqual(task.error_code, 'fixture_called')
+        self.configuration.refresh_from_db()
+        self.assertEqual(self.configuration.calls_used, 1)
 
     def test_concurrency_reservation_blocks_extra_call(self):
         self.configuration.max_concurrency = 1

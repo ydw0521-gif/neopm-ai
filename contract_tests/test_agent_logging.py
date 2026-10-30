@@ -14,7 +14,7 @@ from contract_tests import test_backend as fixtures
 from contract_tests.test_agent_contract import tool
 from ops.events import CONTEXT, log_context
 from ops.models import RuntimeLog
-from ops.tests import indexed_events
+from contract_tests.helpers import indexed_events
 
 
 class AgentToolLoggingTests(TestCase):

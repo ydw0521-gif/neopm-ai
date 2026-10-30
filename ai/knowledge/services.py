@@ -30,6 +30,10 @@ def authorize(user, tenant_id, manage=False):
     for name in ('_perm_cache', '_user_perm_cache', '_group_perm_cache'):
         user.__dict__.pop(name, None)
     tenant_for(user, str(tenant_id))
+    from ai.system_access import check_identity
+    identity = check_identity(user, 'knowledge')
+    if identity and manage:
+        raise PermissionDenied('系统令牌不能管理知识库。')
     if manage and not (user.is_superuser or user.has_perm('ai.manage_knowledge')):
         raise PermissionDenied('需要知识库管理权限。')
 

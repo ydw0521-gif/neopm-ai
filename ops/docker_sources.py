@@ -11,14 +11,57 @@ from urllib.parse import urlencode, urlsplit
 from django.conf import settings
 from django.utils.dateparse import parse_datetime
 
-from .file_sources import _event, _matches
+from .exchanges import capture_exchange, clean_text
 
-TOKEN = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}\Z')
 IDENTIFIER = re.compile(r'[a-f0-9]{12,64}\Z')
 STAMP = re.compile(r'^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2}) (.*)$')
 MAX_CONTAINERS = 20
 TAIL = 2000
 MAX_BYTES = 8 * 1024 * 1024
+
+
+def event_data(timestamp, line, labels, system):
+    """外部记录只用于展示，绝不导入 AI 数据表或当作 AI 租户资料。"""
+    if not str(timestamp).isdigit() or len(str(timestamp)) > 20 or not isinstance(line, str):
+        raise ValueError('invalid_log')
+    stamp = int(timestamp)
+    seconds, nanos = divmod(stamp, 10 ** 9)
+    created = datetime.fromtimestamp(seconds, dt_timezone.utc).replace(microsecond=nanos // 1000).isoformat()
+    text = clean_text(line[:262144])
+    try:
+        payload = json.loads(text)
+        if not isinstance(payload, dict):
+            payload = {'message': text}
+    except ValueError:
+        payload = {'message': text, 'category': 'system'}
+    payload.setdefault('message', payload.get('msg', text))
+    level = str(payload.get('level', payload.get('levelname', ''))).upper()
+    if not level:
+        match = re.search(r'\b(DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL|CRITICAL)\b', text.split('\n', 1)[0], re.I)
+        level = match.group(1).upper() if match else 'INFO'
+    payload['level'] = {'WARN': 'WARNING', 'FATAL': 'CRITICAL'}.get(level, level)
+    # 复用现有脱敏与限长规则；授权、Cookie、Key 及思考内容不能出现在页面。
+    safe = capture_exchange(response={'body': payload})['response']['body']
+    safe = safe if isinstance(safe, dict) else {'message': str(safe)}
+    metadata = safe.get('metadata') if isinstance(safe.get('metadata'), dict) else {}
+    def short(key, fallback='', maximum=500):
+        value = safe.get(key, metadata.get(key, fallback))
+        return str(value)[:maximum] if value is not None else fallback
+    return {'timestamp': str(timestamp), 'created_at': created, 'system': system['id'],
+        'service': clean_text(str(labels.get('service_name', '未标注')))[:100],
+        'level': short('level', 'INFO', 16), 'category': short('category', 'system', 30),
+        'step_label': short('step_label', '系统运行', 100), 'event_code': short('event_code', '', 100),
+        'message': short('message', text), 'request_id': short('request_id', '', 80),
+        'task_id': short('task_id', '', 80), 'payload': safe}
+
+
+def _matches(event, values):
+    if values.get('q') and values['q'].casefold() not in json.dumps(event['payload'], ensure_ascii=False).casefold():
+        return False
+    for key in ('level', 'category', 'service', 'request_id', 'task_id'):
+        if values.get(key) and str(values[key]) != str(event.get(key)):
+            return False
+    return not values.get('problems') or event['level'] in ('WARNING', 'ERROR', 'CRITICAL')
 
 
 class DockerSourceError(ValueError):
@@ -177,8 +220,7 @@ def read_docker(source, values, start, end, limit=100):
                 delta = created - datetime(1970, 1, 1, tzinfo=dt_timezone.utc)
                 nanos = (delta.days * 86400 + delta.seconds) * 10**9 + int((stamp.group(2) or '').ljust(9, '0'))
                 # 沿用文本/JSON 解析与脱敏，展示时间以 Docker 的记录时间为准。
-                event = _event(message, created.timestamp(), {**source, 'service': container['service'] or container['name']}, '')
-                event.pop('filename', None)
+                event = event_data(str(nanos), message, {'service_name': container['service'] or container['name']}, source)
                 event.update(timestamp=str(nanos), created_at=datetime.fromtimestamp(nanos // 10**9, dt_timezone.utc)
                     .replace(microsecond=(nanos % 10**9) // 1000).isoformat(), timestamp_source='docker',
                     container=container['name'], container_id=container['id'][:12], stream=stream_name,

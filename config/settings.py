@@ -22,12 +22,7 @@ def flag(name, default=False):
     return str(option(name, str(default))).lower() in ('true', '1', 'yes')
 
 
-# 固定内网地址与系统列表，仅由部署配置提供；页面不接受查询服务器或 LogQL。
-OPS_LOKI_URL = option('OPS_LOKI_URL', '')
 OPS_DOCKER_URL = option('OPS_DOCKER_URL', 'unix:///var/run/docker.sock')
-OPS_LOG_SYSTEMS = option('OPS_LOG_SYSTEMS', '[]')
-# 页面只能在部署管理员授权的日志根目录内配置来源。
-OPS_LOG_ALLOWED_ROOTS = option('OPS_LOG_ALLOWED_ROOTS', json.dumps([str(BASE_DIR / '.local' / 'logs')]) if LOCAL_MODE else '[]')
 
 
 SECRET_KEY = option('DJANGO_SECRET_KEY')
@@ -41,7 +36,8 @@ INSTALLED_APPS = [
     'rest_framework', 'accounts.apps.AccountsConfig', 'ai.apps.AIConfig', 'ops.apps.OpsConfig',
 ]
 MIDDLEWARE = [
-    'django.middleware.security.SecurityMiddleware', 'django.contrib.sessions.middleware.SessionMiddleware',
+    'django.middleware.security.SecurityMiddleware', 'accounts.api_guard.APIGuard',
+    'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware', 'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware', 'ops.middleware.RequestLogMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
@@ -140,3 +136,17 @@ if OPS_LOG_ENABLED:
         LOGGING['handlers'].pop('runtime_file')
     if not OPS_LOG_INDEX_ENABLED:
         LOGGING['handlers'].pop('runtime_index')
+
+
+# 系统接入保护：所有 Web 实例共享 Redis；不设置每日模型或 Token 消耗额度。
+API_RATE_LIMIT_BACKEND = 'redis'
+API_RATE_LIMIT_REDIS_URL = option('API_RATE_LIMIT_REDIS_URL', CELERY_BROKER_URL)
+API_GLOBAL_PER_SECOND = int(option('API_GLOBAL_PER_SECOND', '200'))
+API_IP_PER_MINUTE = int(option('API_IP_PER_MINUTE', '1200'))
+API_TOKEN_PER_MINUTE = int(option('API_TOKEN_PER_MINUTE', '20'))
+API_USER_BURST_PER_SECOND = int(option('API_USER_BURST_PER_SECOND', '10'))
+API_USER_READ_PER_MINUTE = int(option('API_USER_READ_PER_MINUTE', '300'))
+API_USER_WRITE_PER_MINUTE = int(option('API_USER_WRITE_PER_MINUTE', '20'))
+API_MAX_REQUEST_BYTES = int(option('API_MAX_REQUEST_BYTES', '57671680'))
+API_TRUSTED_PROXIES = [value.strip() for value in option('API_TRUSTED_PROXIES', '').split(',') if value.strip()]
+INTEGRATION_TOKEN_SECONDS = 900

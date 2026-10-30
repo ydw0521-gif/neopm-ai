@@ -20,6 +20,7 @@ from .identity import tenant_for
 from .models import AnalysisTask, CallAttempt, ModelConfiguration, ScenarioSetting, ContractDraft, AgentConversation
 from .scenarios import messages, scenario, validate_output
 from .security import decrypt, encrypt
+from .system_access import client_lock, check_queue, check_model_slots, task_slots_available
 
 
 def ensure_enabled():
@@ -46,13 +47,13 @@ def configuration_for(tenant_id, code, configuration_id=None):
     return configuration
 
 
-def enqueue(task_id):
+def enqueue(task_id, countdown=0):
     """提交 Celery 任务；队列不可用时记录失败，不泄露连接异常。"""
     from .tasks import execute_analysis
     task = AnalysisTask.objects.filter(pk=task_id).first()
     context = {'task_id': task_id, 'tenant_id': task.tenant_id if task else None, 'actor_id': task.owner_id if task else None}
     try:
-        execute_analysis.apply_async(args=[str(task_id)], expires=3600,
+        execute_analysis.apply_async(args=[str(task_id)], expires=3600, countdown=countdown,
                                      retry=False, ignore_result=True,
                                      headers={'request_id': CONTEXT.get().get('request_id') or str(uuid.uuid4())})
         emit('task.queued', **context)
@@ -75,6 +76,11 @@ def create_task(user, tenant_id, data, uploads=(), previous=None):
     emit('analysis.started', tenant_id=tenant_id, actor_id=user.pk, scenario=data['scenario'])
     ensure_enabled()
     definition = scenario(data['scenario'])
+    # 满队列先拒绝新任务，避免继续解析上传文件；最终写入前仍需再次加锁校验。
+    with client_lock(user) as identity:
+        if not AnalysisTask.objects.filter(tenant_id=tenant_id, owner_id=user.pk,
+                scenario=data['scenario'], idempotency_key=data['idempotency_key']).exists():
+            check_queue(identity)
     configuration = configuration_for(tenant_id, data['scenario'], data.get('configuration_id'))
     collection_started = time.monotonic()
     emit('input.started', tenant_id=tenant_id, actor_id=user.pk, scenario=data['scenario'])
@@ -95,9 +101,12 @@ def create_task(user, tenant_id, data, uploads=(), previous=None):
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     scope = {'tenant_id': tenant_id, 'owner_id': user.pk, 'scenario': data['scenario'],
              'idempotency_key': data['idempotency_key']}
-    with transaction.atomic():
+    with client_lock(user) as identity:
         try:
             with transaction.atomic():
+                existing = AnalysisTask.objects.filter(**scope).first()
+                if existing is None:
+                    check_queue(identity)
                 task = AnalysisTask.objects.create(**scope, scenario_version=definition['version'],
                     configuration=configuration, configuration_snapshot=configuration.snapshot(),
                     source_type=payload['source_type'], source_id=payload['source_id'], parameters=parameters,
@@ -151,9 +160,12 @@ def cancel_task(task):
 
 
 def invoke(configuration_id, tenant_id, owner_id, prompt, task=None, purpose='analysis', tools=None, embeddings=False):
-    """锁定配置预留调用额度和并发槽位，解密凭证后调用模型并记录用量。"""
+    """锁定系统与模型预留并发槽位，调用模型并统计用量，不限制累计消耗。"""
     ensure_enabled()
-    with transaction.atomic():
+    owner = get_user_model().objects.get(pk=owner_id)
+    access_scope = 'knowledge' if embeddings else 'agent' if purpose == 'agent' else 'analysis'
+    with client_lock(owner, access_scope) as identity:
+        check_model_slots(identity)
         configuration = ModelConfiguration.objects.select_for_update().get(pk=configuration_id, tenant_id=tenant_id)
         if task:
             current_task = AnalysisTask.objects.select_for_update().get(pk=task.pk)
@@ -165,8 +177,6 @@ def invoke(configuration_id, tenant_id, owner_id, prompt, task=None, purpose='an
             raise AIError('unsupported_protocol', '尚未支持此模型协议。', 400)
         provider.endpoint(configuration.base_url, resolve=False, tenant_id=tenant_id)
         api_key = decrypt(configuration.encrypted_api_key)  # 明文只在本次后端调用中使用。
-        if configuration.calls_used >= configuration.call_limit:
-            raise AIError('call_limit', 'AI 调用额度已用完。', 429)
         active = CallAttempt.objects.filter(configuration=configuration, status='running').count()
         if active >= configuration.max_concurrency:
             raise AIError('concurrency_limit', 'AI 并发调用已达上限，请稍后重试。', 429)
@@ -235,13 +245,26 @@ def finish_task(task_id, status, failed_step=None, **values):
 
 def run_task(task_id):
     """执行分析：复核权限、调用模型、校验输出，且只重试明确可重试的错误。"""
-    with transaction.atomic():
-        task = AnalysisTask.objects.select_for_update().filter(pk=task_id, status=AnalysisTask.PENDING).first()
-        if not task:
-            return
-        task.status, task.stage, task.started_at = AnalysisTask.RUNNING, 'permissions', timezone.now()
-        task.deadline_at = timezone.now() + timedelta(seconds=integer('TASK_TIMEOUT', 600))
-        task.save(update_fields=['status', 'stage', 'started_at', 'deadline_at', 'updated_at'])
+    pending = AnalysisTask.objects.filter(pk=task_id, status=AnalysisTask.PENDING).first()
+    if pending is None:
+        return
+    user = get_user_model().objects.get(pk=pending.owner_id)
+    try:
+        with client_lock(user) as identity:
+            task = AnalysisTask.objects.select_for_update().filter(pk=task_id, status=AnalysisTask.PENDING).first()
+            if task is None:
+                return
+            if not task_slots_available(identity):
+                # 满并发时保留 pending，并延迟重新投递，不占用 Worker 等待。
+                transaction.on_commit(lambda: enqueue(task_id, countdown=5))
+                return
+            task.status, task.stage, task.started_at = AnalysisTask.RUNNING, 'permissions', timezone.now()
+            task.deadline_at = timezone.now() + timedelta(seconds=integer('TASK_TIMEOUT', 600))
+            task.save(update_fields=['status', 'stage', 'started_at', 'deadline_at', 'updated_at'])
+    except PermissionDenied:
+        finish_task(task_id, AnalysisTask.FAILED, error_code='integration_unavailable',
+                    error_message='接入系统或外部用户已停用，无法执行任务。')
+        return
     emit('task.started', tenant_id=task.tenant_id, actor_id=task.owner_id, task_id=task.pk, scenario=task.scenario, stage='permissions')
     current_step = 'input'
     try:

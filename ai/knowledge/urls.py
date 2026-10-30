@@ -2,6 +2,7 @@ from django.urls import path
 from . import views
 
 urlpatterns = [
+    path('query/', views.QueryView.as_view(), name='knowledge-query'),
     path('options/', views.OptionsView.as_view()),
     path('embeddings/', views.EmbeddingsView.as_view()),
     path('embeddings/<int:embedding_id>/', views.EmbeddingView.as_view()),

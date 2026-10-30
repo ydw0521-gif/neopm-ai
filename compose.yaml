@@ -1,4 +1,4 @@
-# AI 应用独立部署；Our 与集中日志使用各自的 Compose，不互设 depends_on。
+# AI 应用独立部署；外部系统日志通过同机 Docker 查询。
 name: neopm-ai
 x-runtime: &runtime
   image: ${AI_APP_IMAGE:-neopm-ai:experiment}
@@ -17,9 +17,7 @@ x-runtime: &runtime
     OPS_SYSTEM_NAME: neopm-ai
     OPS_ENVIRONMENT: production
     OPS_LOG_FILE_ENABLED: "false"
-    OPS_LOG_INDEX_ENABLED: "false"
-    OPS_LOKI_URL: http://loki:3100
-    OPS_LOG_SYSTEMS: '[{"id":"neopm-ai","name":"AI 系统","loki_tenant":"neopm-ai","tenant_mode":"ai"},{"id":"our","name":"Our 业务系统","loki_tenant":"our","tenant_mode":"independent"}]'
+    OPS_LOG_INDEX_ENABLED: "true"
   logging: &rotation
     driver: local
     options: {max-size: "10m", max-file: "3"}
@@ -68,8 +66,6 @@ services:
     depends_on:
       migrate: {condition: service_completed_successfully}
       redis: {condition: service_healthy}
-    labels: {logs.collect: "true", logs.system: "neopm-ai", logs.service: "ai-web", logs.environment: "production"}
-    networks: [default, logs]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/health/', timeout=5)"]
       interval: 20s
@@ -85,10 +81,9 @@ services:
     depends_on:
       migrate: {condition: service_completed_successfully}
       redis: {condition: service_healthy}
-    labels: {logs.collect: "true", logs.system: "neopm-ai", logs.service: "ai-worker", logs.environment: "production"}
     restart: unless-stopped
   frontend:
-    # 前端只通过同源 API 展示告警，不连接 Loki。
+    # 前端只通过同源 API 展示日志与告警。
     image: ${AI_WEB_IMAGE:-neopm-ai-web:experiment}
     build: ${AI_WEB_CONTEXT:-../neopm_ai_web}
     depends_on:
@@ -104,8 +99,6 @@ services:
       OPS_SERVICE_NAME: ai-alerts
     depends_on:
       migrate: {condition: service_completed_successfully}
-    networks: [default, logs]
-    labels: {logs.collect: "true", logs.system: "neopm-ai", logs.service: "ai-alerts", logs.environment: "production"}
     restart: unless-stopped
   maintenance:
     # 必须单实例：回收会删除到期记录，多副本并发清理会互相锁表。
@@ -116,13 +109,7 @@ services:
       OPS_SERVICE_NAME: ai-maintenance
     depends_on:
       migrate: {condition: service_completed_successfully}
-    networks: [default, logs]
-    labels: {logs.collect: "true", logs.system: "neopm-ai", logs.service: "ai-maintenance", logs.environment: "production"}
     restart: unless-stopped
 volumes:
   ai-postgres:
   ai-redis:
-networks:
-  logs:
-    external: true
-    name: neopm-observability

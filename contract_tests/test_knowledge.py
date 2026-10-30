@@ -207,12 +207,16 @@ class KnowledgeTests(TestCase):
         vectors, usage = provider.embedding_content({'data': [{'index': 1, 'embedding': [0, 1, 0]}, {'index': 0, 'embedding': [1, 0, 0]}], 'usage': {'total_tokens': 12}}, 2, 3)
         self.assertEqual(vectors[0], [1, 0, 0]); self.assertEqual(usage['input_tokens'], 12)
 
-    def test_gateway_respects_limits_and_never_uses_chat_provider(self):
-        self.config.call_limit = 0; self.config.save()
-        with patch('ai.services.provider.embed') as embed, patch('ai.services.provider.complete') as chat:
-            with self.assertRaises(AIError) as failure:
-                services.vectors_for(self.embedding, self.tenant.pk, self.user.pk, ['测试'])
-            self.assertEqual(failure.exception.code, 'call_limit'); embed.assert_not_called(); chat.assert_not_called()
+    def test_gateway_counts_embeddings_without_cumulative_limit(self):
+        self.config.call_limit = 0
+        self.config.save()
+        with patch('ai.services.provider.embed', return_value=([[1, 0, 0]], {'input_tokens': 5, 'output_tokens': None})) as embed, patch('ai.services.provider.complete') as chat:
+            vectors = services.vectors_for(self.embedding, self.tenant.pk, self.user.pk, ['测试'])
+        self.assertEqual(vectors, [[1, 0, 0]])
+        embed.assert_called_once()
+        chat.assert_not_called()
+        self.config.refresh_from_db()
+        self.assertEqual(self.config.calls_used, 1)
 
     def test_embedding_transport_uses_pinned_https_and_embedding_route(self):
         connection = MagicMock()

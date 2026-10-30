@@ -12,8 +12,6 @@ pipeline {
     string(name: 'DEPLOY_DIR', defaultValue: '/opt/apps/neopm_ai', description: '宿主机持久部署目录，预先配置独立 .env')
     string(name: 'PRODUCTION_BRANCH', defaultValue: 'master', description: '仅此分支允许发布；main 仓库请修改此值')
     booleanParam(name: 'DEPLOY_ENABLED', defaultValue: true, description: '生产分支通过测试后发布；关闭时只测试和构建')
-    choice(name: 'LOG_SOURCE_MODE', choices: ['docker', 'loki', 'file'], description: 'docker：直接读取同机容器日志；服务器 .env 需设置 DOCKER_SOCKET_GID')
-    booleanParam(name: 'INITIALIZE_OBSERVABILITY', defaultValue: false, description: '首次部署时校验并启动 Alloy/Loki；日常发布保持关闭')
   }
   stages {
     stage('Checkout') {
@@ -45,7 +43,7 @@ pipeline {
         sh '''
           set -eu
           docker run --rm --network none -e NEOPM_AI_ENV=ci "$AI_APP_IMAGE" \
-            python manage.py test ops accounts --settings=config.test_settings --noinput
+            python manage.py test accounts --settings=config.test_settings --noinput
           docker run --rm --network none -e NEOPM_AI_ENV=ci "$AI_APP_IMAGE" \
             python manage.py test ai.tests --settings=ai.tests.settings --noinput
           docker run --rm --network none -e NEOPM_AI_ENV=ci "$AI_APP_IMAGE" \

@@ -10,6 +10,8 @@ def tenant_for(user, header=None):
         raise PermissionDenied('用户不可用。')
     if getattr(user, 'is_delete', False) or getattr(user, 'is_locked', False):
         raise PermissionDenied('用户不可用。')
+    from .system_access import check_identity
+    check_identity(user)
     tenant_field = user._meta.get_field(settings.AI_USER_TENANT_FIELD)
     tenant_id = getattr(user, tenant_field.attname, None)
     if tenant_id is None and user.is_superuser:
@@ -34,4 +36,4 @@ def tenant_for(user, header=None):
 
 def can_manage(user):
     """判断是否拥有 AI 配置管理权限，不额外授予业务资料权限。"""
-    return user.is_superuser or user.has_perm('ai.manage_ai')
+    return not getattr(user, 'is_integration_identity', False) and (user.is_superuser or user.has_perm('ai.manage_ai'))
