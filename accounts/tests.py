@@ -1,7 +1,7 @@
 """验证独立账号、迁移和文本分析闭环，无原项目依赖及真实模型调用。"""
 import json
 from unittest.mock import patch
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import AccessToken
 from ai.models import AnalysisTask, ModelConfiguration
@@ -66,3 +66,37 @@ class StandaloneTests(TestCase):
 
     def test_health_is_available_without_authentication(self):
         self.assertEqual(APIClient().get('/health/').json()['service'], 'neopm_ai')
+
+
+class RateLimitSettingsTests(SimpleTestCase):
+    """限流的 Redis 地址不能继承 Celery 的非 Redis 传输地址。"""
+
+    def load_settings(self, broker, limiter_url=None):
+        import os
+        import runpy
+        from django.conf import settings
+        environment = dict(os.environ, NEOPM_AI_ENV='ci', CELERY_BROKER_URL=broker)
+        environment.pop('API_RATE_LIMIT_REDIS_URL', None)
+        if limiter_url is not None:
+            environment['API_RATE_LIMIT_REDIS_URL'] = limiter_url
+        with patch.dict(os.environ, environment, clear=True):
+            return runpy.run_path(str(settings.BASE_DIR / 'config' / 'settings.py'))
+
+    def test_non_redis_celery_broker_uses_local_redis_for_protection(self):
+        for broker in ('memory://', 'amqp://localhost//'):
+            with self.subTest(broker=broker):
+                config = self.load_settings(broker)
+                self.assertEqual(config['CELERY_BROKER_URL'], broker)
+                self.assertEqual(config['API_RATE_LIMIT_REDIS_URL'], 'redis://127.0.0.1:6379/0')
+                self.assertEqual(config['API_RATE_LIMIT_BACKEND'], 'redis')
+
+    def test_redis_celery_broker_remains_default_for_protection(self):
+        for broker in ('redis://redis:6379/2', 'rediss://redis:6380/1', 'unix:///tmp/redis.sock?db=1'):
+            with self.subTest(broker=broker):
+                self.assertEqual(self.load_settings(broker)['API_RATE_LIMIT_REDIS_URL'], broker)
+
+    def test_explicit_limiter_url_takes_precedence(self):
+        for broker in ('memory://', 'redis://redis:6379/0'):
+            with self.subTest(broker=broker):
+                self.assertEqual(self.load_settings(broker, 'redis://limiter:6379/3')['API_RATE_LIMIT_REDIS_URL'],
+                                 'redis://limiter:6379/3')

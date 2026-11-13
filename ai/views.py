@@ -14,10 +14,12 @@ from ops.exchanges import request_snapshot
 from .conf import enabled
 from .errors import AIError
 from .identity import can_manage, tenant_for
-from .models import AnalysisTask, CallAttempt, ModelConfiguration, ScenarioSetting, ContractDraft
+from .models import AnalysisTask, CallAttempt, ModelConfiguration, ScenarioSetting, DefaultAnalysisModel
 from .scenarios import SCENARIOS
-from .serializers import ConfigurationSerializer, ScenarioSettingSerializer, TaskCreateSerializer, TaskSerializer
-from .services import (cancel_task, create_task, ensure_enabled, get_task, invoke, retry_task, authorize_task)
+from .serializers import (ConfigurationSerializer, CustomScenarioSerializer, DefaultModelSerializer,
+                          ScenarioSettingSerializer, TaskCreateSerializer, TaskSerializer)
+from .services import (cancel_task, create_task, ensure_enabled, get_task, invoke, retry_task, authorize_task,
+                       default_configuration_id)
 
 
 def response(data=None, status=200, **extra):
@@ -143,33 +145,96 @@ class ConfigurationTestView(ConfigurationDetailView):
         return response({'connected': True, 'notice': '连接测试已计入调用次数，可能产生费用。'})
 
 
+class DefaultModelView(AIView):
+    def get(self, request):
+        self.admin()
+        return response({'configuration_id': default_configuration_id(self.tenant_id)})
+
+    def put(self, request):
+        self.admin()
+        serializer = DefaultModelSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        configuration_id = serializer.validated_data['configuration_id']
+        if not ModelConfiguration.objects.filter(tenant_id=self.tenant_id, pk=configuration_id,
+                protocol='chat_completions', is_enabled=True).exclude(encrypted_api_key='').exists():
+            raise AIError('configuration_unavailable', '请选择本租户已启用且配置密钥的文本模型。')
+        DefaultAnalysisModel.objects.update_or_create(tenant_id=self.tenant_id,
+            defaults={'configuration_id': configuration_id})
+        return response(serializer.data)
+
+
+def scenario_entry(code, definition, setting=None, default_id=None):
+    return {'code': code, 'name': definition['name'], 'version': definition['version'],
+            'object_types': definition['object_types'], 'output_schema': definition['schema'],
+            'is_enabled': setting.is_enabled if setting else True,
+            'configuration_id': default_id or (setting.configuration_id if setting else None),
+            'custom': code not in SCENARIOS, 'instruction': definition['instruction'] if code not in SCENARIOS else ''}
+
+
 class ScenarioListView(AIView):
-    """查询预置场景，并由管理员配置模型绑定及启停状态。"""
+    """列出当前租户可用的场景，并提供管理员配置入口。"""
     def get(self, request):
         settings = {item.scenario: item for item in ScenarioSetting.objects.filter(tenant_id=self.tenant_id)}
+        default_id = default_configuration_id(self.tenant_id)
         data = []
         for code, definition in SCENARIOS.items():
-            # 新表单前端尚未接入，旧九字段界面不展示新输出结构。
             if definition.get('backend_only') and request.query_params.get('include_backend_only') != 'true':
                 continue
-            setting = settings.get(code)
-            data.append({'code': code, 'name': definition['name'], 'version': definition['version'],
-                         'object_types': definition['object_types'], 'output_schema': definition['schema'],
-                         'is_enabled': setting.is_enabled if setting else True,
-                         'configuration_id': setting.configuration_id if setting else None})
+            data.append(scenario_entry(code, definition, settings.get(code), default_id))
+        data.extend(scenario_entry(item.scenario, item.definition(), item, default_id)
+                    for item in settings.values() if item.scenario not in SCENARIOS and item.name)
         return response(data)
+
+    def post(self, request):
+        self.admin()
+        serializer = CustomScenarioSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        if 'scenario' not in serializer.validated_data:
+            raise ValidationError({'scenario': ['请输入场景标识。']})
+        try:
+            with transaction.atomic():
+                item = ScenarioSetting.objects.create(
+                    tenant_id=self.tenant_id, **serializer.validated_data)
+        except IntegrityError:
+            raise AIError('scenario_exists', '当前租户已有同名场景标识。', 409) from None
+        emit('scenario.created', message='自定义场景已创建', scenario=item.scenario)
+        return response(scenario_entry(item.scenario, item.definition(), item, default_configuration_id(self.tenant_id)), 201)
 
     def put(self, request):
         self.admin()
         serializer = ScenarioSettingSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        data = serializer.validated_data
-        if not ModelConfiguration.objects.filter(tenant_id=self.tenant_id, pk=data['configuration_id'], protocol='chat_completions').exists():
+        data = dict(serializer.validated_data)
+        code = data.pop('scenario')
+        configuration_id = data.get('configuration_id')
+        if configuration_id and not ModelConfiguration.objects.filter(tenant_id=self.tenant_id,
+                pk=configuration_id, protocol='chat_completions').exists():
             raise AIError('configuration_unavailable', '配置不存在或无权访问。', 404)
-        item, _ = ScenarioSetting.objects.update_or_create(tenant_id=self.tenant_id, scenario=data['scenario'],
-            defaults={'configuration_id': data['configuration_id'], 'is_enabled': data.get('is_enabled', True)})
-        emit('scenario.updated', message='场景绑定已更新', scenario=item.scenario, configuration_id=item.configuration_id)
+        item, _ = ScenarioSetting.objects.update_or_create(tenant_id=self.tenant_id, scenario=code, defaults=data)
+        emit('scenario.updated', message='内置场景设置已更新', scenario=item.scenario)
         return response(ScenarioSettingSerializer(item).data)
+
+
+class CustomScenarioView(AIView):
+    def patch(self, request, code):
+        self.admin()
+        with transaction.atomic():
+            item = ScenarioSetting.objects.select_for_update().filter(
+                tenant_id=self.tenant_id, scenario=code).exclude(name='').first()
+            if item is None:
+                raise AIError('invalid_scenario', '自定义场景不存在。', 404)
+            serializer = CustomScenarioSerializer(data=request.data, partial=True)
+            serializer.is_valid(raise_exception=True)
+            changes = serializer.validated_data
+            if 'scenario' in changes:
+                raise ValidationError({'scenario': ['场景标识创建后不可修改。']})
+            if any(getattr(item, key) != value for key, value in changes.items() if key != 'is_enabled'):
+                item.version += 1
+            for key, value in changes.items():
+                setattr(item, key, value)
+            item.save()
+        emit('scenario.updated', message='自定义场景已更新', scenario=item.scenario)
+        return response(scenario_entry(item.scenario, item.definition(), item, default_configuration_id(self.tenant_id)))
 
 
 class TaskListView(AIView):
@@ -213,8 +278,6 @@ class TaskDetailView(AIView):
             task = AnalysisTask.objects.select_for_update().get(pk=task.pk)
             if task.status not in AnalysisTask.TERMINAL:
                 raise AIError('task_active', '请先取消活动任务，完成后再删除。', 409)
-            if ContractDraft.objects.filter(task=task).exists():
-                raise AIError('task_has_contract_draft', '该任务有关联的合同草稿，请先处理草稿；已提交草稿需保留幂等记录。', 409)
             deleted_id, scenario = str(task.pk), task.scenario
             task.delete()
         logger.info('已删除分析任务 %s', deleted_id, extra={'fields': {'task_id': deleted_id, 'scenario': scenario}})

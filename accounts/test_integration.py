@@ -1,5 +1,6 @@
 """系统认证、越权隔离、撤销及限流/容量的隔离回归，不连接真实模型或队列。"""
 import base64
+import json
 import uuid
 from datetime import timedelta
 from unittest.mock import patch
@@ -61,6 +62,57 @@ class IntegrationTests(TestCase):
         return (api or self.api).post('/api/ai/tasks/', {'scenario': 'contract_extract',
             'configuration_id': self.config.pk, 'text': '合同金额100万元',
             'idempotency_key': key or str(uuid.uuid4())}, format='json')
+
+    def test_custom_scenario_keeps_task_schema_and_model_after_settings_change(self):
+        model_url = '/api/ai/default-model/'
+        scenarios_url = '/api/ai/scenarios/'
+        fields = [{'key': 'issue_count', 'label': '隐患数量', 'type': 'number'}]
+        scenario = {'scenario': 'inspection_summary', 'name': '巡检总结', 'output_fields': fields}
+        self.assertEqual(self.api.put(model_url, {'configuration_id': self.config.pk}, format='json').status_code, 403)
+        self.assertEqual(self.api.post(scenarios_url, scenario, format='json').status_code, 403)
+        self.assertEqual(self.management.put(model_url, {'configuration_id': self.config.pk}, format='json').status_code, 200)
+        created = self.management.post(scenarios_url, scenario, format='json')
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertEqual(self.management.post(scenarios_url, scenario, format='json').status_code, 409)
+        catalog = self.api.get(scenarios_url).data['data']
+        self.assertIn('inspection_summary', {item['code'] for item in catalog})
+
+        payload = {'scenario': 'inspection_summary', 'text': '发现两处隐患', 'idempotency_key': 'inspection-001'}
+        accepted = self.api.post('/api/ai/tasks/', payload, format='json')
+        self.assertEqual(accepted.status_code, 202, accepted.data)
+        task = AnalysisTask.objects.get(pk=accepted.data['data']['id'])
+        self.assertEqual(task.configuration_id, self.config.pk)
+        self.assertEqual(task.scenario_version, 1)
+
+        replacement = ModelConfiguration.objects.create(tenant_id=self.tenant.pk, name='新默认模型',
+            base_url=self.config.base_url, model='next', encrypted_api_key=self.config.encrypted_api_key)
+        self.assertEqual(self.management.put(model_url, {'configuration_id': replacement.pk}, format='json').status_code, 200)
+        fields[0]['type'] = 'string'
+        edited = self.management.patch(scenarios_url + 'inspection_summary/', {'output_fields': fields}, format='json')
+        self.assertEqual(edited.status_code, 200, edited.data)
+        self.assertEqual(edited.data['data']['version'], 2)
+        replay = self.api.post('/api/ai/tasks/', payload, format='json')
+        self.assertEqual(replay.status_code, 200, replay.data)
+        self.assertEqual(replay.data['data']['id'], str(task.pk))
+
+        with patch('ai.services.provider.complete', return_value=('{"issue_count": 2}', {})) as model:
+            services.run_task(task.pk)
+        self.assertEqual(model.call_args.args[0].pk, self.config.pk)
+        prompt = json.loads(model.call_args.args[2][1]['content'])
+        self.assertEqual(prompt['output_schema'][0]['type'], 'number')
+        result = self.api.get(f'/api/ai/tasks/{task.pk}/').data['data']
+        self.assertEqual(result['result'], {'issue_count': 2})
+        self.assertEqual(result['output_fields'][0]['type'], 'number')
+
+        accepted = self.api.post('/api/ai/tasks/', {**payload, 'idempotency_key': 'inspection-002'}, format='json')
+        self.assertEqual(accepted.status_code, 202, accepted.data)
+        next_task = AnalysisTask.objects.get(pk=accepted.data['data']['id'])
+        self.assertEqual(next_task.configuration_id, replacement.pk)
+        self.assertEqual(next_task.scenario_version, 2)
+        with patch('ai.services.provider.complete', return_value=('{"issue_count": 2}', {})):
+            services.run_task(next_task.pk)
+        next_task.refresh_from_db()
+        self.assertEqual(next_task.error_code, 'invalid_output')
 
     def test_secret_is_hashed_and_only_returned_at_creation(self):
         client = IntegrationClient.objects.get(pk=self.client_id)
@@ -166,7 +218,7 @@ class IntegrationTests(TestCase):
         self.assertEqual(self.api.get('/api/ai/agent/options/').status_code, 403)
         self.assertEqual(self.api.get('/api/ai/tasks/').status_code, 200)
         self.assertEqual(self.api.post('/api/ai/knowledge/query/', {'query': '规则'}, format='json').status_code, 403)
-        self.assertEqual(self.api.post(f'/api/ai/contracts/drafts/{uuid.uuid4()}/confirm/', {}, format='json').status_code, 403)
+        self.assertEqual(self.api.post(f'/api/ai/contracts/drafts/{uuid.uuid4()}/confirm/', {}, format='json').status_code, 404)
 
     def test_knowledge_query_available_without_management_rights(self):
         with patch('ai.knowledge.services.search', return_value=[]):

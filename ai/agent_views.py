@@ -3,10 +3,10 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from . import agent
-from .contracts import services as contracts
-from .contracts.views import StrictSerializer, EditSerializer, ConfirmSerializer
+from .strict_serializers import StrictSerializer
 from .errors import AIError
 from .models import AgentConversation, ModelConfiguration
+from .services import default_configuration_id
 from .views import AIView, response
 
 
@@ -23,13 +23,11 @@ class MessageSerializer(StrictSerializer):
 class OptionsView(AIView):
     def get(self, request):
         choices = ModelConfiguration.objects.filter(tenant_id=self.tenant_id, is_enabled=True, protocol='chat_completions').exclude(encrypted_api_key='')
-        from .conf import option
-        from .contracts.business import backend
-        simulation = str(option('CONTRACT_SIMULATION', 'false')).lower() in ('true', '1', 'yes')
-        if simulation:
-            backend()  # 非本地环境不能把模拟开关当作可用业务能力。
-        return response({'models': list(choices.values('id', 'name', 'model')),
-                         'simulation': simulation,
+        default_id = default_configuration_id(self.tenant_id)
+        if default_id:
+            choices = choices.filter(pk=default_id)
+        return response({'models': list(choices.order_by('pk').values('id', 'name', 'model')),
+                         'default_model_id': default_id,
                          'file_types': ['txt', 'pdf', 'docx'], 'max_files': 5, 'max_file_bytes': 10485760})
 
 
@@ -71,29 +69,3 @@ class MessageView(AIView):
             raise AIError('message_required', '请输入问题或上传附件。')
         return response(agent.reply(agent.get(request.user, self.tenant_id, conversation_id), request.user,
             self.tenant_id, data['message'], uploads, data['request_id']))
-
-
-class DraftView(AIView):
-    def scoped(self, request, conversation_id, draft_id):
-        item = agent.get(request.user, self.tenant_id, conversation_id)
-        if item.busy_until and item.busy_until > timezone.now():
-            raise AIError('conversation_busy', '助手正在处理消息，请稍后编辑草稿。', 409)
-        if str(draft_id) not in agent.decode(item)['drafts']:
-            raise AIError('draft_unavailable', '草稿未关联到当前对话或无权访问。', 404)
-        return contracts.get(request.user, self.tenant_id, draft_id)
-
-    def patch(self, request, conversation_id, draft_id):
-        serializer = EditSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        draft = contracts.update(self.scoped(request, conversation_id, draft_id), request.user,
-                                 self.tenant_id, serializer.validated_data)
-        return response(contracts.preview(draft, request.user, self.tenant_id)[0])
-
-
-class ConfirmView(DraftView):
-    def post(self, request, conversation_id, draft_id):
-        serializer = ConfirmSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        draft = contracts.confirm(self.scoped(request, conversation_id, draft_id), request.user,
-                                  self.tenant_id, serializer.validated_data)
-        return response(contracts.preview(draft, request.user, self.tenant_id)[0])

@@ -8,7 +8,6 @@ DATABASES = {'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': ':memor
 ALLOWED_HOSTS = ['testserver', 'localhost', '127.0.0.1']
 PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']
 AI_ENABLED = True
-AI_CONTRACT_SIMULATION = False
 AI_ENCRYPTION_KEY = base64.urlsafe_b64encode(b'b' * 32).decode()
 AI_ALLOWED_MODEL_HOSTS = ['models.example.com']
 CELERY_BROKER_URL = 'memory://'

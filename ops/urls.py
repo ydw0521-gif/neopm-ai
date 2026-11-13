@@ -2,9 +2,11 @@ from .source_views import SourceListView, SourceDetailView, SourceProbeView, Doc
 from django.urls import path
 from .views import LogDetailView, LogListView, TenantListView
 from .central import LogSystemsView, CentralLogView
+from .log_assistant import LogAssistantView
 from .alert_views import (AcknowledgeView, AlertListView, CheckRulesView, MonitoringSummaryView, RuleDetailView, RuleListView)
 
-urlpatterns = [path('docker-containers/', DockerContainersView.as_view()),
+urlpatterns = [path('log-assistant/', LogAssistantView.as_view()),
+               path('docker-containers/', DockerContainersView.as_view()),
                path('log-sources/', SourceListView.as_view()),
                path('log-sources/<str:pk>/', SourceDetailView.as_view()),
                path('log-sources/<str:pk>/probe/', SourceProbeView.as_view()),

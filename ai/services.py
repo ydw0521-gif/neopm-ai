@@ -17,8 +17,8 @@ from .conf import enabled, integer
 from .context import check_sources, collect
 from .errors import AIError
 from .identity import tenant_for
-from .models import AnalysisTask, CallAttempt, ModelConfiguration, ScenarioSetting, ContractDraft, AgentConversation
-from .scenarios import messages, scenario, validate_output
+from .models import AnalysisTask, CallAttempt, ModelConfiguration, ScenarioSetting, AgentConversation, DefaultAnalysisModel
+from .scenarios import SCENARIOS, messages, scenario, validate_output
 from .security import decrypt, encrypt
 from .system_access import client_lock, check_queue, check_model_slots, task_slots_available
 
@@ -29,18 +29,28 @@ def ensure_enabled():
         raise AIError('ai_disabled', 'AI 功能尚未启用。', 503)
 
 
-def configuration_for(tenant_id, code, configuration_id=None):
-    """取得场景可用的租户级模型配置，并检查绑定和启用状态。"""
+def default_configuration_id(tenant_id):
+    return DefaultAnalysisModel.objects.filter(tenant_id=tenant_id).values_list('configuration_id', flat=True).first()
+
+
+def configuration_for(tenant_id, code, configuration_id=None, *, pinned=False):
+    """新任务优先使用租户默认模型。已入队任务保留受理时的模型。"""
     setting = ScenarioSetting.objects.filter(tenant_id=tenant_id, scenario=code).first()
-    if setting is not None:
-        if not setting.is_enabled:
-            raise AIError('scenario_disabled', '该 AI 场景已停用。')
-        # 场景已绑定模型时，不允许用户提交其他配置绕过管理员设置。
-        if configuration_id and configuration_id != setting.configuration_id:
-            raise AIError('invalid_configuration', '所选配置与场景配置不匹配。')
-        configuration_id = setting.configuration_id
+    if setting and not setting.is_enabled:
+        raise AIError('scenario_disabled', '该 AI 场景已停用。')
+    default_id = default_configuration_id(tenant_id)
+    bound_id = setting.configuration_id if setting else None
+    if default_id is None and bound_id and configuration_id and configuration_id != bound_id:
+        raise AIError('invalid_configuration', '所选配置与场景配置不匹配。')
+    if not pinned:
+        configuration_id = default_id or bound_id or configuration_id
     if configuration_id is None:
-        raise AIError('configuration_required', '请先配置该场景的模型服务。', 503)
+        choices = ModelConfiguration.objects.filter(tenant_id=tenant_id, is_enabled=True,
+            protocol='chat_completions').exclude(encrypted_api_key='').order_by('pk')
+        ids = list(choices.values_list('pk', flat=True)[:2])
+        if len(ids) != 1:
+            raise AIError('configuration_required', '请管理员设置租户默认模型。', 503)
+        configuration_id = ids[0]
     configuration = ModelConfiguration.objects.filter(tenant_id=tenant_id, pk=configuration_id).first()
     if not configuration or configuration.protocol != 'chat_completions' or not configuration.is_enabled or not configuration.encrypted_api_key:
         raise AIError('configuration_unavailable', '模型配置不存在、已停用或未配置密钥。', 503)
@@ -75,13 +85,18 @@ def create_task(user, tenant_id, data, uploads=(), previous=None):
     """收集授权资料并加密保存，按幂等键创建任务，在事务提交后入队。"""
     emit('analysis.started', tenant_id=tenant_id, actor_id=user.pk, scenario=data['scenario'])
     ensure_enabled()
-    definition = scenario(data['scenario'])
-    # 满队列先拒绝新任务，避免继续解析上传文件；最终写入前仍需再次加锁校验。
+    definition = scenario(data['scenario'], tenant_id)
+    if previous and previous.scenario_snapshot:
+        definition = previous.scenario_snapshot
+    scope = {'tenant_id': tenant_id, 'owner_id': user.pk, 'scenario': data['scenario'],
+             'idempotency_key': data['idempotency_key']}
+    # 满队列先拒绝新任务，避免继续解析上传文件。
     with client_lock(user) as identity:
-        if not AnalysisTask.objects.filter(tenant_id=tenant_id, owner_id=user.pk,
-                scenario=data['scenario'], idempotency_key=data['idempotency_key']).exists():
+        existing = AnalysisTask.objects.filter(**scope).first()
+        if existing is None:
             check_queue(identity)
-    configuration = configuration_for(tenant_id, data['scenario'], data.get('configuration_id'))
+    configuration = existing.configuration if existing else configuration_for(
+        tenant_id, data['scenario'], data.get('configuration_id'))
     collection_started = time.monotonic()
     emit('input.started', tenant_id=tenant_id, actor_id=user.pk, scenario=data['scenario'])
     if previous:
@@ -90,7 +105,7 @@ def create_task(user, tenant_id, data, uploads=(), previous=None):
             raise AIError('input_expired', '原输入已按保留期限清理，请重新提交资料。', 409)
         context = json.loads(decrypt(previous.encrypted_input))
     else:
-        context = collect(user, tenant_id, data, uploads)
+        context = collect(user, tenant_id, data, uploads, definition)
     emit('input.completed', tenant_id=tenant_id, actor_id=user.pk, scenario=data['scenario'],
          source_count=len(context['sources']), file_count=len(uploads), context_chars=len(json.dumps(context['sources'], ensure_ascii=False)),
          duration_ms=int((time.monotonic() - collection_started) * 1000))
@@ -98,28 +113,36 @@ def create_task(user, tenant_id, data, uploads=(), previous=None):
     payload = {'scenario': data['scenario'], 'configuration': configuration.pk,
                'source_type': data.get('source_type', ''), 'source_id': data.get('source_id'),
                'parameters': parameters, 'sources': context['sources']}
-    digest = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    scope = {'tenant_id': tenant_id, 'owner_id': user.pk, 'scenario': data['scenario'],
-             'idempotency_key': data['idempotency_key']}
+
+    def input_digest(configuration_id):
+        return hashlib.sha256(json.dumps({**payload, 'configuration': configuration_id},
+            sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
     with client_lock(user) as identity:
         try:
             with transaction.atomic():
-                existing = AnalysisTask.objects.filter(**scope).first()
-                if existing is None:
+                task = AnalysisTask.objects.filter(**scope).first()
+                created = task is None
+                if created:
                     check_queue(identity)
-                task = AnalysisTask.objects.create(**scope, scenario_version=definition['version'],
-                    configuration=configuration, configuration_snapshot=configuration.snapshot(),
-                    source_type=payload['source_type'], source_id=payload['source_id'], parameters=parameters,
-                    encrypted_input=encrypt(json.dumps(context, ensure_ascii=False)), input_hash=digest,
-                    sources=[{key: value for key, value in source.items() if key != 'text'} for source in context['sources']],
-                    retry_of=previous)
-                created = True
+                    task = AnalysisTask.objects.create(**scope, scenario_version=definition['version'],
+                        scenario_snapshot=definition if data['scenario'] not in SCENARIOS else {},
+                        configuration=configuration, configuration_snapshot=configuration.snapshot(),
+                        source_type=payload['source_type'], source_id=payload['source_id'], parameters=parameters,
+                        encrypted_input=encrypt(json.dumps(context, ensure_ascii=False)), input_hash=input_digest(configuration.pk),
+                        sources=[{key: value for key, value in source.items() if key != 'text'} for source in context['sources']],
+                        retry_of=previous)
         except IntegrityError:
             task = AnalysisTask.objects.get(**scope)
-            if task.input_hash != digest:
-                raise AIError('idempotency_conflict', '同一幂等键不能用于不同输入。', 409) from None
-            authorize_task(task, user, tenant_id)
             created = False
+        if not created:
+            # 默认模型变更后，未指定模型的重复提交仍返回已受理任务。
+            compare_id = task.configuration_id
+            if data.get('configuration_id') and default_configuration_id(tenant_id) is None:
+                compare_id = data['configuration_id']
+            if task.input_hash != input_digest(compare_id):
+                raise AIError('idempotency_conflict', '同一幂等键不能用于不同输入。', 409)
+            authorize_task(task, user, tenant_id)
         update_context(task_id=task.pk)
         emit('task.created' if created else 'task.reused', tenant_id=tenant_id, actor_id=user.pk,
              task_id=task.pk, scenario=task.scenario, configuration_id=task.configuration_id, status=task.status)
@@ -271,6 +294,7 @@ def run_task(task_id):
         ensure_enabled()
         user = get_user_model().objects.get(pk=task.owner_id)
         context = json.loads(decrypt(task.encrypted_input))
+        definition = task.scenario_snapshot or scenario(task.scenario, task.tenant_id)
         for retry in range(integer('MAX_RETRIES', 2) + 1):
             task.refresh_from_db()
             if task.status in AnalysisTask.TERMINAL or task.status == AnalysisTask.CANCELLING:
@@ -280,15 +304,15 @@ def run_task(task_id):
             emit('task.permissions', tenant_id=task.tenant_id, actor_id=task.owner_id, task_id=task.pk, scenario=task.scenario, retry_count=retry)
             user = get_user_model().objects.get(pk=task.owner_id)
             tenant_for(user, str(task.tenant_id))
-            if task.scenario_version != scenario(task.scenario)['version']:
+            if task.scenario_version != definition['version']:
                 raise AIError('scenario_version_changed', '场景版本已变更，请重新创建任务。', 409)
             check_sources(task, user)
             emit('task.permissions_checked', tenant_id=task.tenant_id, actor_id=task.owner_id, task_id=task.pk, scenario=task.scenario)
             current_step = 'configure'
-            configuration_for(task.tenant_id, task.scenario, task.configuration_id)
+            configuration_for(task.tenant_id, task.scenario, task.configuration_id, pinned=True)
             try:
                 current_step = 'prepare_model'
-                prompt = messages(task.scenario, context['sources'])
+                prompt = messages(task.scenario, context['sources'], definition)
                 emit('task.prompt_ready', tenant_id=task.tenant_id, actor_id=task.owner_id, task_id=task.pk, scenario=task.scenario)
                 current_step = 'model'
                 content = invoke(task.configuration_id, task.tenant_id, user.pk, prompt, task=task)
@@ -299,7 +323,7 @@ def run_task(task_id):
                 time.sleep(min(2 ** retry, 5))
         emit('task.validation', tenant_id=task.tenant_id, actor_id=task.owner_id, task_id=task.pk, stage='validation')
         current_step = 'validate'
-        result = validate_output(task.scenario, content, context['sources'])
+        result = validate_output(task.scenario, content, context['sources'], definition)
         metrics = {}
         if task.scenario in ('contract_extract', 'contract_autofill'):
             metrics = {'recognized_count': sum(value is not None for value in result['fields'].values()),
@@ -355,17 +379,8 @@ def cleanup(days=None):
     input_cutoff = timezone.now() - timedelta(days=integer('INPUT_RETENTION_DAYS', 7))
     AnalysisTask.objects.filter(status__in=AnalysisTask.TERMINAL, finished_at__lt=input_cutoff).update(encrypted_input='')
     cutoff = timezone.now() - timedelta(days=days or integer('RESULT_RETENTION_DAYS', 90))
-    # 未提交草稿随过期内容清理；已提交记录保留幂等关联，未知保存结果不能自动丢弃。
-    stale_ids = list(ContractDraft.objects.filter(status='draft', updated_at__lt=cutoff).values_list('pk', flat=True))
-    for draft_id in stale_ids:
-        with transaction.atomic():
-            draft = ContractDraft.objects.select_for_update().filter(pk=draft_id, status='draft', updated_at__lt=cutoff).first()
-            if draft:
-                draft.delete()
-    ContractDraft.objects.filter(status='saved', updated_at__lt=cutoff).exclude(encrypted_document='').update(encrypted_document='')
-    AnalysisTask.objects.filter(contract_draft__status='saved', contract_draft__encrypted_document='').update(result=None)
     # 仅删除 AI 自有记录，不删除业务附件；调用记录继续保留不含正文的用量。
-    tasks = AnalysisTask.objects.filter(status__in=AnalysisTask.TERMINAL, finished_at__lt=cutoff, contract_draft__isnull=True)
+    tasks = AnalysisTask.objects.filter(status__in=AnalysisTask.TERMINAL, finished_at__lt=cutoff)
     count = tasks.count()
     tasks.delete()
     log_cutoff = timezone.now() - timedelta(days=integer('USAGE_RETENTION_DAYS', 180))

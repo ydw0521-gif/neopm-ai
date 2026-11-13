@@ -8,7 +8,6 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from ai import agent
 from ai.agent_tools import ToolContext, build_tools
 from ai.agent_tools.registry import wrap_tool
-from ai.contracts import services as contracts
 from ai.errors import AIError
 from contract_tests import test_backend as fixtures
 from contract_tests.test_agent_contract import tool
@@ -92,19 +91,6 @@ class AgentToolLoggingTests(TestCase):
             self.assertIsNone(record.task_id)
         self.assertEqual(len({item.metadata['tool_call_id'] for item in RuntimeLog.objects.filter(
             event_code='agent.tool.started')}), 2)
-
-    def test_draft_only_tool_is_linked_to_its_original_task(self):
-        context, _ = self.context()
-        draft, _ = contracts.create(self.user, self.tenant.pk, {'task_id': str(self.task.pk)})
-        context.document['drafts'].append(str(draft.pk))
-        with indexed_events():
-            self.functions(context)['get_contract_draft'](draft_id=str(draft.pk))
-        logs = RuntimeLog.objects.filter(event_code__startswith='agent.tool.')
-        self.assertEqual(logs.count(), 2)
-        for record in logs:
-            self.assertEqual(record.task_id, self.task.pk)
-            self.assertEqual(record.metadata['draft_id'], str(draft.pk))
-            self.assertNotIn('task_status', record.metadata)
 
     def test_unregistered_task_logs_warning_without_foreign_association(self):
         context, _ = self.context(task=False)

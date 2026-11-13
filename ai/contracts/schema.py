@@ -61,7 +61,7 @@ DEFINITION = {
                'terms': [{key: EVIDENCE_SCHEMA for key in TERM_FIELDS}],
                'tax_rates': ['{raw, source_id, quote}'], 'warnings': ['string']},
     'instruction': (
-        '识别合同用于生成台账草稿。只输出一个完整 JSON 对象，顶层仅包含 fields、terms、tax_rates、warnings。'
+        '识别合同并提取结构化信息。只输出一个完整 JSON 对象，顶层仅包含 fields、terms、tax_rates、warnings。'
         'output_schema 是输出格式说明，不是要原样返回的内容；sources 仅用于取证，不得回传 sources、'
         'output_schema 或重复资料正文。不得在 JSON 前后附加文字或其他对象。'
         'fields 字段及中文含义为：' +

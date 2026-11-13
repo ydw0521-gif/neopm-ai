@@ -11,7 +11,7 @@ class TaskTools:
         self.context = context
 
     def get_analysis_status(self, task_id: str) -> dict:
-        """查看当前对话合同任务状态；完成后可以调用生成合同草稿工具。"""
+        """查看当前对话合同任务状态；完成后可查询分析结果。"""
         self.context.registered('tasks', task_id)
         task = get_task(self.context.user, self.context.tenant_id, task_id)
         return {'task_id': str(task.pk), 'status': task.status, 'error_message': task.error_message}

@@ -1,4 +1,3 @@
-"""独立服务配置；仅加载本项目配置，不读取原业务项目的文件。"""
 import json
 import os
 import socket
@@ -83,8 +82,6 @@ AI_ENABLED = flag('AI_ENABLED')
 AI_ENCRYPTION_KEY = option('AI_ENCRYPTION_KEY', '')
 AI_ALLOWED_MODEL_HOSTS = option('AI_ALLOWED_MODEL_HOSTS', '')
 AI_BUSINESS_BACKEND = option('AI_BUSINESS_BACKEND', 'ai.integrations.DisabledBusinessBackend')
-AI_CONTRACT_BACKEND = option('AI_CONTRACT_BACKEND', 'ai.contracts.business.UnconnectedBackend')
-AI_CONTRACT_SIMULATION = flag('AI_CONTRACT_SIMULATION', False)
 LANGUAGE_CODE = 'zh-hans'
 TIME_ZONE = 'Asia/Hong_Kong'
 USE_I18N = True
@@ -140,7 +137,12 @@ if OPS_LOG_ENABLED:
 
 # 系统接入保护：所有 Web 实例共享 Redis；不设置每日模型或 Token 消耗额度。
 API_RATE_LIMIT_BACKEND = 'redis'
-API_RATE_LIMIT_REDIS_URL = option('API_RATE_LIMIT_REDIS_URL', CELERY_BROKER_URL)
+# Celery 本地同步模式可使用 memory://；限流始终需要独立可用的 Redis。
+API_RATE_LIMIT_REDIS_URL = option(
+    'API_RATE_LIMIT_REDIS_URL',
+    CELERY_BROKER_URL if CELERY_BROKER_URL.startswith(('redis://', 'rediss://', 'unix://'))
+    else 'redis://127.0.0.1:6379/0',
+)
 API_GLOBAL_PER_SECOND = int(option('API_GLOBAL_PER_SECOND', '200'))
 API_IP_PER_MINUTE = int(option('API_IP_PER_MINUTE', '1200'))
 API_TOKEN_PER_MINUTE = int(option('API_TOKEN_PER_MINUTE', '20'))

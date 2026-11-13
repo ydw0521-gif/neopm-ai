@@ -4,6 +4,7 @@ from .models import AnalysisTask, ModelConfiguration, ScenarioSetting
 from .provider import endpoint
 from .scenarios import SCENARIOS
 from .security import encrypt
+from .strict_serializers import StrictSerializer
 from .presentation import failure_info
 
 
@@ -78,7 +79,7 @@ class ConfigurationSerializer(serializers.ModelSerializer):
 class ScenarioSettingSerializer(serializers.ModelSerializer):
     """校验预置场景与模型配置的绑定参数。"""
     scenario = serializers.ChoiceField(choices=list(SCENARIOS))
-    configuration_id = serializers.IntegerField(min_value=1)
+    configuration_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
 
     class Meta:
         model = ScenarioSetting
@@ -86,9 +87,41 @@ class ScenarioSettingSerializer(serializers.ModelSerializer):
         validators = []
 
 
+SCENARIO_CODE_PATTERN = r'\A[a-z][a-z0-9_]{0,49}\Z'
+
+
+class DefaultModelSerializer(StrictSerializer):
+    configuration_id = serializers.IntegerField(min_value=1)
+
+
+class OutputFieldSerializer(StrictSerializer):
+    key = serializers.RegexField(SCENARIO_CODE_PATTERN)
+    label = serializers.CharField(max_length=100)
+    type = serializers.ChoiceField(choices=('string', 'number', 'boolean', 'string_list'))
+    description = serializers.CharField(max_length=500, required=False, allow_blank=True, default='')
+
+
+class CustomScenarioSerializer(StrictSerializer):
+    scenario = serializers.RegexField(SCENARIO_CODE_PATTERN, required=False)
+    name = serializers.CharField(max_length=100)
+    instruction = serializers.CharField(max_length=2000, allow_blank=True, required=False, default='')
+    output_fields = OutputFieldSerializer(many=True, min_length=1, max_length=30)
+    is_enabled = serializers.BooleanField(required=False, default=True)
+
+    def validate_scenario(self, value):
+        if value in SCENARIOS or value == 'business_agent':
+            raise serializers.ValidationError('场景标识已由系统保留。')
+        return value
+
+    def validate_output_fields(self, fields):
+        if len({field['key'] for field in fields}) != len(fields):
+            raise serializers.ValidationError('输出字段名不能重复。')
+        return fields
+
+
 class TaskCreateSerializer(serializers.Serializer):
     """校验分析输入、日期范围及幂等键，不接收客户端指定的身份。"""
-    scenario = serializers.ChoiceField(choices=list(SCENARIOS))
+    scenario = serializers.RegexField(SCENARIO_CODE_PATTERN)
     configuration_id = serializers.IntegerField(min_value=1, required=False)
     idempotency_key = serializers.CharField(max_length=100)
     source_type = serializers.ChoiceField(choices=['track_project', 'contract'], required=False)
@@ -110,17 +143,21 @@ class TaskSerializer(serializers.ModelSerializer):
     """只读展示任务状态和结果，不输出加密输入或模型密钥。"""
     failure_info = serializers.SerializerMethodField()
     scenario_name = serializers.SerializerMethodField()
+    output_fields = serializers.SerializerMethodField()
+
+    def get_output_fields(self, obj):
+        return obj.scenario_snapshot.get('schema', [])
 
     def get_failure_info(self, obj):
         return failure_info(obj)
 
     def get_scenario_name(self, obj):
         # 场景名由后端唯一决定；历史任务可能指向已下线场景，回落码值而不是留空。
-        return SCENARIOS.get(obj.scenario, {}).get('name') or obj.scenario
+        return obj.scenario_snapshot.get('name') or SCENARIOS.get(obj.scenario, {}).get('name') or obj.scenario
 
     class Meta:
         model = AnalysisTask
-        fields = ('id', 'scenario', 'scenario_name', 'scenario_version', 'configuration_snapshot', 'source_type',
+        fields = ('id', 'scenario', 'scenario_name', 'scenario_version', 'output_fields', 'configuration_snapshot', 'source_type',
                   'source_id', 'parameters', 'status', 'stage', 'error_code', 'error_message', 'failure_info',
                   'result', 'sources', 'retry_of', 'created_at', 'started_at', 'finished_at')
         read_only_fields = fields

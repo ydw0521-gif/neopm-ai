@@ -21,9 +21,9 @@ def check_sources(task, user):
         business_backend().check_sources(task, user)
 
 
-def collect(user, tenant_id, data, uploads=()):
+def collect(user, tenant_id, data, uploads=(), definition=None):
     """汇总授权资料并控制文件数量、来源格式和上下文大小。"""
-    definition = scenario(data['scenario'])
+    definition = definition or scenario(data['scenario'], tenant_id)
     sources = []
     object_type = data.get('source_type')
     attachments = data.get('attachment_ids', [])

@@ -156,13 +156,15 @@ class AgentTests(TestCase):
             {'revision': 1, 'preview_hash': 'a' * 64, 'confirm': True}, format='json')
         self.assertEqual(response.status_code, 404)
 
-    def test_unregistered_task_cannot_create_draft(self):
+    def test_unregistered_task_cannot_be_read_by_agent(self):
         conversation_id = self.create()
-        calls = [turn(name='create_contract_draft', arguments={'task_id': str(uuid.uuid4())}), turn('请先分析本对话合同。')]
-        with patch('ai.services.provider.complete', side_effect=calls), patch('ai.agent.contracts.create') as create:
+        calls = [turn(name='get_analysis_status', arguments={'task_id': str(uuid.uuid4())}),
+                 turn('这项分析不在本对话中。')]
+        with patch('ai.services.provider.complete', side_effect=calls):
             response = self.send(conversation_id)
-        create.assert_not_called()
-        self.assertEqual(response.data['data']['events'][0]['status'], 'failed')
+        event = response.data['data']['events'][0]
+        self.assertEqual(event['status'], 'failed')
+        self.assertEqual(event['error_code'], 'agent_object_unavailable')
 
 
 class AgentResponseTests(SimpleTestCase):

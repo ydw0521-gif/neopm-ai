@@ -3,4 +3,3 @@ from .test_settings import *
 
 INSTALLED_APPS = INSTALLED_APPS + ['contract_tests.host.apps.ContractFixtureConfig']
 MIGRATION_MODULES = {'contract_fixture': None}
-AI_CONTRACT_BACKEND = 'contract_tests.host.backend.FixtureBackend'
