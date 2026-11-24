@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from ai.security import encrypt
 from .gateway import AgentClient, AgentError
-from .wecom import bounded_reply, parse_message
+from .wecom import agent_sender, bounded_reply, parse_message
 
 
 async def run_durable_channel(ws, bot_id, url, client_id, client_secret, users, store,
@@ -54,7 +54,7 @@ async def run_durable_channel(ws, bot_id, url, client_id, client_secret, users, 
                     async def pin(conversation_id):
                         await store.update(row.pk, conversation_id=conversation_id)
 
-                    answer = await agent.reply(row.sender, row.message_id, payload['text'],
+                    answer = await agent.reply(agent_sender(payload['frame'], row.sender), row.message_id, payload['text'],
                         conversation_id=row.conversation_id, on_conversation=pin)
                     await store.update(row.pk, status='ready', encrypted_answer=encrypt(answer), error_code='')
                 else:

@@ -1,0 +1,25 @@
+# 与根 compose.yaml 合并，仅启动 channels 服务；镜像需包含渠道 SDK。
+services:
+  channels:
+    image: ${AI_CHANNELS_IMAGE:?请设置包含渠道依赖的镜像}
+    env_file: .env
+    environment:
+      NEOPM_AI_ENV: production
+      DJANGO_DEBUG: "false"
+      DB_ENGINE: postgresql
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: ${DB_NAME:-neopm_ai}
+      DB_USER: ${DB_USER:-neopm_ai}
+      CELERY_BROKER_URL: redis://redis:6379/0
+      NEOPM_AI_URL: ${NEOPM_AI_URL:?请设置后端 HTTPS 入口}
+      OPS_SERVICE_NAME: ai-channels
+      OPS_ENVIRONMENT: production
+      OPS_LOG_FILE_ENABLED: "false"
+      OPS_LOG_INDEX_ENABLED: "true"
+    command: ["python", "manage.py", "run_chat_channels"]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging:
+      driver: local
+      options: {max-size: "10m", max-file: "3"}

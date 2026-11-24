@@ -2,6 +2,8 @@
 import argparse
 import asyncio
 import os
+import json
+import re
 import secrets
 import uuid
 from urllib.parse import urlsplit
@@ -38,7 +40,7 @@ class ChannelLogger:
 
 def parse_message(frame, bot_id):
     body = frame.get('body') or {}
-    if body.get('aibotid') != bot_id or body.get('chattype') != 'single':
+    if not isinstance(body, dict) or body.get('aibotid') != bot_id or body.get('chattype') not in ('single', 'group'):
         return None
     sender = (body.get('from') or {}).get('userid')
     msgid = body.get('msgid')
@@ -49,7 +51,29 @@ def parse_message(frame, bot_id):
         return None
     if not isinstance(text, str) or not text.strip():
         return None
+    if body['chattype'] == 'group':
+        chat_id = body.get('chatid')
+        # 只接受长连接发给本机器人的回调；平台负责路由实际 @ 的目标。
+        # 额外要求正文包含独立 @ 标记，不根据普通文字中的名字触发。
+        if (frame.get('cmd') != 'aibot_msg_callback' or not isinstance(chat_id, str) or
+                not 1 <= len(chat_id) <= 256 or any(not c.isprintable() or c.isspace() for c in chat_id)):
+            return None
+        mention = re.search(r'(?<!\S)@[^\s@]+(?=\s|$)', text)
+        if mention is None:
+            return None
+        text = (text[:mention.start()] + text[mention.end():]).strip()
+        if not text:
+            return None
     return sender, msgid, text.strip()
+
+
+def agent_sender(frame, sender):
+    """保留真实 sender 用于白名单；群会话另用隔离身份，私聊身份保持不变。"""
+    body = frame.get('body') or {}
+    if body.get('chattype') == 'group':
+        scope = json.dumps([body['chatid'], sender], ensure_ascii=False)
+        return 'group:' + uuid.uuid5(uuid.NAMESPACE_URL, scope).hex
+    return sender
 
 
 def bounded_reply(text):
@@ -147,7 +171,7 @@ async def run_channel(ws, bot_id, url, client_id, client_secret, users, receipts
                 try:
                     if authorize and not await authorize():
                         return
-                    answer = await agent.reply(sender, msgid, text)
+                    answer = await agent.reply(agent_sender(frame, sender), msgid, text)
                 finally:
                     slots.release()
                 if not authorize or await authorize():

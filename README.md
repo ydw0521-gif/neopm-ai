@@ -55,7 +55,7 @@
 | NEOPM_AI_CLIENT_ID / NEOPM_AI_CLIENT_SECRET | AI 系统接入凭证 |
 | NEOPM_CHAT_RECEIPTS_DB | 本地持久 SQLite 路径，父目录须已存在。保存七天的消息去重记录 |
 
-进程需要能访问企业微信长连接和 AI 后端。环境变量由运行环境注入。本版本支持单聊文本，耗时操作需在渠道回复有效期内完成。进程中断时请重新发送消息。
+进程需要能访问企业微信长连接和 AI 后端。环境变量由运行环境注入。本版本支持单聊文本及群内 @ 提问；普通群聊消息不处理。群消息需由企业微信回调路由至当前机器人，并在正文包含独立 @ 标记；只有 @、没有问题时忽略。同一员工在不同群与私聊中的 Agent 上下文隔离，成员白名单仍按真实 userid 校验。耗时操作需在渠道回复有效期内完成。进程中断时请重新发送消息。
 
 ### 通过管理台配置企业微信
 
@@ -326,6 +326,22 @@ README 维护当前功能和可执行部署步骤。[业务逻辑与技术流程
 
 
 ## Web 与渠道吞吐配置
+
+### 渠道容器运行
+
+可使用 [渠道 Compose 覆盖文件](deploy/compose.channels.yml) 单独运行管理台渠道进程。渠道镜像需在当前后端镜像基础上安装 `scripts/chat_gateway/requirements.txt`（构建示例见上文）。把覆盖文件放到部署目录的 `deploy/` 下，在 `deploy/channels.env` 设置 `AI_CHANNELS_IMAGE` 为该渠道镜像标签、`NEOPM_AI_URL` 为实际后端 HTTPS 基地址，然后运行：
+
+```bash
+cd /opt/apps/neopm_ai
+docker compose -p neopm-ai --env-file .env --env-file .release.env \
+  --env-file deploy/channels.env -f compose.yaml -f deploy/compose.channels.yml \
+  up -d --no-deps channels
+docker compose -p neopm-ai --env-file .env --env-file .release.env \
+  --env-file deploy/channels.env -f compose.yaml -f deploy/compose.channels.yml \
+  logs --tail=50 channels
+```
+
+先确认数据库迁移和 backend 已就绪；该命令仅启动渠道容器，设置 `restart: unless-stopped`，不重建后端。渠道镜像独立固定版本，后续升级渠道代码时需重新构建对应镜像、更新 `AI_CHANNELS_IMAGE` 并再次执行上述启动命令；现有后端发布流水线不会自动升级该独立镜像。数据库中的渠道须启用且填写有效机器人凭证。
 
 生产 Web 改为 Gunicorn gthread，默认 WEB_WORKERS=2、WEB_THREADS=16，即总计 32 个请求处理线程；可在部署 .env 调整。模型网络等待不再占满原来的两个同步 worker。该数字是请求并发容量，不等于每秒回复数；数据库需为这些线程和 worker、维护进程等预留连接。
 
