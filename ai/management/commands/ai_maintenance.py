@@ -19,6 +19,8 @@ class Command(BaseCommand):
         try:
             while True:
                 count = cleanup()
+                from accounts.channel_delivery import cleanup_deliveries
+                cleanup_deliveries()
                 self.stdout.write('Removed %s expired AI tasks.' % count)
                 self.stdout.flush()
                 if not options['watch']:

@@ -2,6 +2,8 @@
 
 独立 Django 服务，配套前端为同级项目 [neopm_ai_web](../neopm_ai_web/README.md)。生产部署使用同一台 Linux 服务器上的 Docker，支持 Jenkins 发布或 SSH 手动部署，前后端分别发布。
 
+想了解系统功能及其实现，先阅读 [业务逻辑与技术流程](docs/业务逻辑与技术流程.md)：涵盖账号权限、系统接入、Agent、合同与项目分析、自定义场景、知识库、企业微信、日志告警，以及数据存储、状态流转和技术实现。
+
 部署方式：[手动 Docker 部署（无需 Jenkins）](#manual-deploy) · [Jenkins 部署](#jenkins-deploy)
 
 ## 当前功能与边界
@@ -32,6 +34,54 @@
 系统凭证可按租户创建、轮换和停用，任务/对话按接入系统与外部用户隔离。频率、排队及并发保护使用 Redis 和 PostgreSQL 行锁；不设置每日调用量、Token 总量或费用上限，原 `call_limit` 仅保留兼容，已不阻断调用。Redis 不可用时 API 返回 503，不绕过限流。
 
 完整请求示例、管理员操作、默认限流值及上线步骤见 [系统接入与接口保护](docs/PRD.md#system-integration-20261030)。本次仅新增后端管理 API，没有新增前端管理页面。
+
+## 企业微信聊天入口
+
+获准员工可以和机器人单聊发送文本，使用现有业务助手查询知识库或继续已有会话。渠道独立部署。接入云之家时可增加渠道适配器，复用现有 Agent API 和通用客户端。
+
+1. 在企业微信保存 API 模式的长连接机器人，限制使用人员，取得 Bot ID 和 Secret。
+2. 给目标租户登记企业微信专用 AI 系统接入凭证，开启 agent 权限。涉及知识库时另开 knowledge 权限，并发布对应资料。模型使用业务助手的现有配置。
+3. 在独立 Python 环境执行 \`python -m pip install -r scripts/chat_gateway/requirements.txt\`。
+4. 注入下表变量，执行 \`python scripts/chat_gateway/wecom.py\`。每个 Bot ID 运行一个接入进程。看到连接成功后，使用白名单成员在企业微信发消息测试。
+
+拿不到测试员工 userid 时，在企业微信把机器人使用范围限定为测试员工，设置 Bot ID 和 Secret 后运行 \`python scripts/chat_gateway/wecom.py --discover-user\`。在机器人单聊里发送终端显示的验证码，终端会输出 userid 并退出。把得到的值填入 \`WECHAT_ALLOWED_USERS\`，再按正常方式启动。获取 ID 时请停止该机器人的其他长连接进程。
+
+| 环境变量 | 设置 |
+| --- | --- |
+| WECHAT_BOT_ID / WECHAT_BOT_SECRET | 企业微信机器人凭证 |
+| WECHAT_ACCESS_MODE | 填 `platform` 时按企业微信机器人后台的使用范围放行。默认 `allowlist`，额外校验成员白名单 |
+| WECHAT_ALLOWED_USERS | 仅在 `allowlist` 模式必填，成员 userid 用空格分隔 |
+| NEOPM_AI_URL | AI 后端基地址，使用 HTTPS。本机可用 http://127.0.0.1:8010 |
+| NEOPM_AI_CLIENT_ID / NEOPM_AI_CLIENT_SECRET | AI 系统接入凭证 |
+| NEOPM_CHAT_RECEIPTS_DB | 本地持久 SQLite 路径，父目录须已存在。保存七天的消息去重记录 |
+
+进程需要能访问企业微信长连接和 AI 后端。环境变量由运行环境注入。本版本支持单聊文本，耗时操作需在渠道回复有效期内完成。进程中断时请重新发送消息。
+
+### 通过管理台配置企业微信
+
+1. 发布新后端并运行数据库迁移，然后发布新前端。使用超级管理员或有 `accounts.manage_integrations` 权限的账号进入「渠道接入」。
+2. 启动渠道进程。该进程使用与后端相同的数据库配置、`DJANGO_SECRET_KEY` 和 `AI_ENCRYPTION_KEY`。安装 `python -m pip install -c requirements.lock.txt -r scripts/chat_gateway/requirements.txt`，设置 `NEOPM_AI_URL`（服务器使用 AI 后端的 HTTPS 地址，本机可用 `http://127.0.0.1:8010`），运行 `python manage.py run_chat_channels`。管理台渠道的消息投递状态保存在同一 PostgreSQL 数据库，不再使用本地 SQLite 去重文件。
+3. 在「渠道接入」录入 Bot ID 和 Secret，选「按企业微信设置」或额外填写试点白名单，启用后等待「已连接」。AI 接入客户端自动创建。管理员可继续编辑或停用。
+4. 用获准员工的企业微信单聊发一条消息，确认收到答案。迁移已有机器人时先退出旧的独立 `wecom.py` 进程。同一个 Bot ID 只运行一处。管理台新建渠道使用独立 AI 接入身份，原有会话不会自动迁移。
+
+Docker 部署可基于当前后端镜像构建渠道运行镜像，在原部署目录使用下面的命令。将示例 HTTPS 地址换成实际地址。
+
+```bash
+cd /opt/apps/neopm_ai
+. ./.release.env
+docker build -t neopm-ai-channels:local - <<DOCKERFILE
+FROM ${AI_APP_IMAGE}
+USER root
+RUN pip install --no-cache-dir -c requirements.lock.txt -r scripts/chat_gateway/requirements.txt
+USER ai
+DOCKERFILE
+docker run -d --name neopm-ai-channels --restart unless-stopped \
+  --network neopm-ai_default --env-file .env \
+  -e NEOPM_AI_ENV=production -e DB_ENGINE=postgresql -e DB_HOST=postgres -e DB_PORT=5432 \
+  -e NEOPM_AI_URL=https://ai.example.com \
+  --mount type=volume,source=neopm-ai-channel-data,target=/app/.local \
+  neopm-ai-channels:local python manage.py run_chat_channels
+```
 
 ## 部署结构
 
@@ -259,8 +309,26 @@ dc exec -T backend python manage.py ops_cleanup_logs
 
 ## 文档维护
 
-README 维护当前功能和可执行部署步骤。详细需求、接口、设计以及历史记录只保留以下三个文件；后续在对应文件末尾追加带日期条目，不新增专题文档，冲突时以较新的条目为准。
+README 维护当前功能和可执行部署步骤。[业务逻辑与技术流程](docs/业务逻辑与技术流程.md) 维护当前业务全貌、状态流转及代码实现索引，随功能变化直接更新对应章节。详细需求、接口、设计以及历史记录继续维护以下三个文件；后续在对应文件末尾追加带日期条目，冲突时以较新的条目为准。
 
 - [PRD](docs/PRD.md)
 - [修改记录](docs/修改记录.md)
 - [测试记录](docs/测试记录.md)
+
+
+## 渠道并发和多进程
+
+管理台新建渠道的处理并发默认 8、消息容量默认 100，并发 API 可设置 1–64。容量包括正在处理和排队中的消息。同一员工顺序处理，不同员工并发执行。持久渠道在 240 秒本地恢复窗口内排队；独立脚本排队仍为 45 秒。容量已满时明确返回稍后重发。新增渠道默认每分钟写请求 600、读请求 1200、突发每秒 50。已有渠道沿用原有接入客户端限流。模型配置的最大并发仍需按实际服务能力调整。
+
+可按机器人 ID 分片启动渠道服务。例如分别执行 python manage.py run_chat_channels --shard-count 2 --shard-index 0 和 python manage.py run_chat_channels --shard-count 2 --shard-index 1。各实例共用 PostgreSQL 中的渠道投递记录。所有实例使用同一 PostgreSQL 数据库、相同分片总数和不同分片序号。每个机器人持有独立 PostgreSQL 会话锁，避免重叠进程同时连接。同一机器人不能靠增加进程扩容，分片用于分担不同机器人的负载。改变分片总数时停掉旧实例再启动整组新实例。
+
+管理台渠道先将消息、回复所需上下文和处理状态加密保存到 PostgreSQL，再确认收到。重启后恢复未完成记录，同一员工保持顺序；已保存答案只恢复发送。Agent 会话在提交问题前固定，恢复使用相同请求 ID，已受理但尚未完成的请求只等待原运行结果，不重新执行工具。投递状态包括 pending、processing、ready、sending、sent、failed、expired 和 send_unknown。sending 阶段中断或最终发送未确认时标记 send_unknown，不自动重发。当前使用从本服务接收起 240 秒的本地恢复窗口，平台可能更早拒绝过期回复；超时标记 expired，不继续自动回复。Agent 本身中断的运行不会自动重新执行有副作用的工具。正文和回复在终态一天后清除，去重及状态保留七天；维护进程也清理停用渠道记录。独立 wecom.py 入口仍使用 SQLite 去重，不具备这套恢复机制。上线前执行数据库迁移并重启 maintenance 和渠道进程；旧 SQLite 去重记录不导入，新流程从切换后的新消息开始记录。真实平台回复有效期和重连发送仍需联调验证。
+
+
+## Web 与渠道吞吐配置
+
+生产 Web 改为 Gunicorn gthread，默认 WEB_WORKERS=2、WEB_THREADS=16，即总计 32 个请求处理线程；可在部署 .env 调整。模型网络等待不再占满原来的两个同步 worker。该数字是请求并发容量，不等于每秒回复数；数据库需为这些线程和 worker、维护进程等预留连接。
+
+新模型配置默认最大并发为 8，渠道与模型管理 API 的并发上限均为 64。迁移只修改字段定义和索引，不批量更改已有渠道、接入客户端或模型的并发值；已有值为 2 时需在管理台分别提高渠道与实际使用模型的配置。实际吞吐仍受模型服务商的并发、RPM/TPM 和耗时限制。提升到更高并发时应同时调整 Web 线程或扩展 Web 副本，并检查共享模型被其他业务占用的情况。普通系统接入客户端的新建默认并发仍为 2。
+
+渠道有新消息或任务结束时立即唤醒调度器，仅按空闲槽位从数据库取每位员工最早的记录，空闲时每秒兜底检查。不再每秒加载整批消息和清理历史正文；保留期限清理由 maintenance 负责，须持续运行。

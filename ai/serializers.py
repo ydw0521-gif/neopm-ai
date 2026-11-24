@@ -17,7 +17,7 @@ class ConfigurationSerializer(serializers.ModelSerializer):
     connect_timeout = serializers.IntegerField(min_value=1, max_value=60, required=False)
     response_timeout = serializers.IntegerField(min_value=1, max_value=300, required=False)
     max_output_tokens = serializers.IntegerField(min_value=128, max_value=16384, required=False)
-    max_concurrency = serializers.IntegerField(min_value=1, max_value=20, required=False)
+    max_concurrency = serializers.IntegerField(min_value=1, max_value=64, required=False)
     call_limit = serializers.IntegerField(min_value=0, max_value=10000000, required=False)
     protocol = serializers.ChoiceField(choices=['chat_completions'], required=False)
     thinking_mode = serializers.ChoiceField(choices=['default', 'disabled', 'enabled'], required=False)

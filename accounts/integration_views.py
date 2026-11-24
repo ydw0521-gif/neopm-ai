@@ -17,7 +17,7 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from ai.identity import tenant_for
 from ops.events import emit
-from .models import IntegrationClient
+from .models import ChatChannel, IntegrationClient
 from .rate_limits import consume
 from .system_auth import DEFAULT_SCOPES, SCOPES, SystemAccessToken, alert_once, rotate
 
@@ -120,9 +120,14 @@ class ClientView(ManageClientsView):
             raise NotFound('接入系统不存在。')
         return client
 
+    def check_unmanaged(self, client):
+        if ChatChannel.objects.filter(client=client).exists():
+            raise ValidationError('请在渠道接入中管理该机器人的接入配置。')
+
     def patch(self, request, client_id):
         with transaction.atomic():
             client = self.get_client(client_id, True)
+            self.check_unmanaged(client)
             serializer = ClientInput(client, data=request.data, partial=True)
             serializer.is_valid(raise_exception=True)
             # 停用时推进版本：日后重新启用也不恢复旧令牌。
@@ -145,6 +150,7 @@ class RotateView(ClientView):
             raise ValidationError('轮换密钥不接受额外参数。')
         with transaction.atomic():
             client = self.get_client(client_id, True)
+            self.check_unmanaged(client)
             secret = rotate(client)
         emit('integration.rotated', message='已轮换接入系统密钥并撤销旧令牌', tenant_id=self.tenant_id, client_id=str(client.pk))
         response = Response({'client_id': str(client.pk), 'client_secret': secret})

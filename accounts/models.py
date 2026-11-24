@@ -32,7 +32,7 @@ class IntegrationClient(models.Model):
     read_per_minute = models.PositiveIntegerField(default=300, validators=[MinValueValidator(1), MaxValueValidator(100000)])
     write_per_minute = models.PositiveIntegerField(default=20, validators=[MinValueValidator(1), MaxValueValidator(10000)])
     burst_per_second = models.PositiveIntegerField(default=10, validators=[MinValueValidator(1), MaxValueValidator(1000)])
-    max_concurrency = models.PositiveIntegerField(default=2, validators=[MinValueValidator(1), MaxValueValidator(20)])
+    max_concurrency = models.PositiveIntegerField(default=2, validators=[MinValueValidator(1), MaxValueValidator(64)])
     max_pending = models.PositiveIntegerField(default=20, validators=[MinValueValidator(1), MaxValueValidator(1000)])
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -49,3 +49,39 @@ class ExternalIdentity(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=['client', 'external_id'], name='accounts_external_identity')]
+
+
+class ChatChannel(models.Model):
+    """一个由管理台配置的消息渠道及其独立接入身份。"""
+    client = models.OneToOneField(IntegrationClient, on_delete=models.PROTECT)
+    bot_id = models.CharField(max_length=128, unique=True)
+    bot_secret = models.TextField(editable=False)
+    client_secret = models.TextField(editable=False)
+    access_mode = models.CharField(max_length=12, default='platform')
+    allowed_users = models.JSONField(default=list, blank=True)
+    revision = models.PositiveIntegerField(default=1)
+    connection_state = models.CharField(max_length=20, default='connecting')
+    reported_at = models.DateTimeField(null=True, blank=True)
+
+
+class ChannelDelivery(models.Model):
+    """渠道投递收件箱；业务聊天记录仍由 AgentConversation 保存。"""
+    channel = models.ForeignKey(ChatChannel, on_delete=models.CASCADE)
+    message_id = models.CharField(max_length=256)
+    sender = models.CharField(max_length=128)
+    encrypted_payload = models.TextField(editable=False)
+    encrypted_answer = models.TextField(blank=True, editable=False)
+    conversation_id = models.UUIDField(null=True, blank=True)
+    stream_id = models.CharField(max_length=32)
+    status = models.CharField(max_length=20, default='pending')
+    attempts = models.PositiveIntegerField(default=0)
+    error_code = models.CharField(max_length=64, blank=True)
+    received_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    next_attempt_at = models.DateTimeField()
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['channel', 'message_id'], name='accounts_channel_message')]
+        indexes = [models.Index(fields=['channel', 'status', 'next_attempt_at'], name='accounts_delivery_pending'),
+                   models.Index(fields=['channel', 'sender', 'received_at', 'id'], name='accounts_delivery_order')]

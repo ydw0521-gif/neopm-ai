@@ -31,7 +31,7 @@ class ModelConfiguration(TenantRecord):
     json_mode = models.BooleanField(default=False)  # 仅在服务明确支持 JSON Object 输出时启用。
     call_limit = models.PositiveIntegerField(default=0)  # 兼容旧字段，已停止按累计调用量阻断。
     calls_used = models.PositiveIntegerField(default=0)  # 含连接测试、失败调用和重试。
-    max_concurrency = models.PositiveIntegerField(default=2)
+    max_concurrency = models.PositiveIntegerField(default=8)
 
     class Meta:
         db_table = 'ai_model_configuration'

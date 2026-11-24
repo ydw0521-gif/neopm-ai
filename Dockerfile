@@ -7,4 +7,4 @@ COPY . .
 RUN useradd --create-home --uid 10001 ai && mkdir -p /app/.local && chown ai:ai /app/.local
 USER ai
 EXPOSE 8010
-CMD ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8010", "--workers", "2", "--timeout", "330", "--error-logfile", "-"]
+CMD ["gunicorn", "config.wsgi:application", "--config", "config/gunicorn.conf.py"]

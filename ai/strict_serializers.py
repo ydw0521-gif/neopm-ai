@@ -9,5 +9,3 @@ class StrictSerializer(serializers.Serializer):
         if unknown:
             raise serializers.ValidationError({'non_field_errors': ['包含不支持的请求字段。']})
         return super().to_internal_value(data)
-
-

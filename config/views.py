@@ -23,5 +23,6 @@ def profile(request):
     return Response({'id': request.user.pk, 'username': request.user.username,
                      'tenant_id': tenant_id, 'tenant_name': tenant.name if tenant else str(tenant_id),
                      'can_manage': can_manage(request.user),
+                     'can_manage_channels': request.user.is_superuser or request.user.has_perm('accounts.manage_integrations'),
                      'can_manage_knowledge': request.user.is_superuser or request.user.has_perm('ai.manage_knowledge'), 'can_view_logs': can_view_logs(request.user),
                      'can_switch_tenant': can_switch_tenant(request.user)})

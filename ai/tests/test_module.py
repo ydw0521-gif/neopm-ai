@@ -145,7 +145,7 @@ class ModuleTests(TestCase):
 
     def test_invalid_configuration_parameters_are_rejected(self):
         path = '/api/ai/configurations/%s/' % self.configuration.pk
-        for body in ({'base_url': 'http://models.example.com'}, {'max_concurrency': 0},
+        for body in ({'base_url': 'http://models.example.com'}, {'max_concurrency': 0}, {'max_concurrency': 65},
                      {'response_timeout': 1000}, {'protocol': 'arbitrary'}, {'api_key': 'abc\r\ndef'}):
             response = self.client_for(self.admin).patch(path, body, format='json')
             self.assertEqual(response.status_code, 400, response.data)
