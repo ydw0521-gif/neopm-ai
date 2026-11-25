@@ -97,6 +97,22 @@ class KnowledgeTests(TestCase):
         self.assertEqual(len(self.search()), 1)
         self.assertEqual(CallAttempt.objects.filter(purpose='knowledge_embedding', status='succeeded').count(), 2)
 
+    def test_word_is_converted_before_embedding_and_preview_exposes_markdown(self):
+        from .test_knowledge_markdown import docx, paragraph
+        raw = docx(paragraph('审批办法', '<w:pStyle w:val="Heading1"/>') + paragraph('提交前核对合同金额。'))
+        with patch('ai.knowledge.services.enqueue'):
+            document, item, _ = services.add_version(self.admin, self.tenant.pk, self.base.pk, 'Word 手册', 'manual.docx', raw)
+        self.process(item)
+        self.assertEqual(item.status, 'ready', item.error_message)
+        preview = services.version_data(item, body=True)
+        self.assertEqual(preview['content_format'], 'markdown')
+        self.assertIn('# 审批办法', preview['markdown'])
+        self.assertIn('# 审批办法', preview['chunks'][0]['text'])
+        self.assertEqual(base64.b64decode(decrypt(item.encrypted_source)), raw)
+        self.assertNotIn('审批办法', item.encrypted_segments)
+        document.refresh_from_db()
+        self.assertIsNone(document.published_version_id)
+
     def test_missing_embedding_keeps_parsed_preview_and_retry_succeeds(self):
         self.base.embedding = None; self.base.save()
         document, item, _ = self.create()

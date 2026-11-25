@@ -348,3 +348,41 @@ docker compose -p neopm-ai --env-file .env --env-file .release.env \
 新模型配置默认最大并发为 8，渠道与模型管理 API 的并发上限均为 64。迁移只修改字段定义和索引，不批量更改已有渠道、接入客户端或模型的并发值；已有值为 2 时需在管理台分别提高渠道与实际使用模型的配置。实际吞吐仍受模型服务商的并发、RPM/TPM 和耗时限制。提升到更高并发时应同时调整 Web 线程或扩展 Web 副本，并检查共享模型被其他业务占用的情况。普通系统接入客户端的新建默认并发仍为 2。
 
 渠道有新消息或任务结束时立即唤醒调度器，仅按空闲槽位从数据库取每位员工最早的记录，空闲时每秒兜底检查。不再每秒加载整批消息和清理历史正文；保留期限清理由 maintenance 负责，须持续运行。
+
+
+## 知识文档自动转换
+
+知识库直接接收 DOCX、文字型 PDF、TXT 和 Markdown，无需用户先整理成 Markdown。处理流程为：保存加密原件 → 提取并转换为 Markdown → 按知识库分段规则切分 → Embedding → 等待人工发布。DOCX 保留可识别的标题层级、列表和普通表格；PDF 保留可提取文字、段落及页定位，复杂排版、图片和扫描件不保证还原，扫描件仍需外部 OCR。原有 Markdown/TXT 内容保留，不用大模型改写资料。
+
+版本详情接口在转换完成后提供 content_format=markdown、markdown 和带位置的 segments，正文继续加密保存；原文件下载保持不变。新解析引擎参与版本指纹，旧已发布版本保持不变；如需应用新转换流程，在原文档上主动重建并检查结果后重新发布，不会自动发起付费向量重算。Word .doc、Excel 等其他格式当前不在支持范围。
+
+
+## Docling SDK 试用（通过 Jenkins 发布）
+
+Docling 直接作为本地 SDK 在现有知识库 worker 中执行，不新增服务。一次任务启动一个短生命周期 Python 子进程，执行结束释放 SDK 内存；默认 CPU、2 个推理线程、300 秒超时。原件及 Markdown 保持加密保存，并在 segments 中保留 SDK 结构化 JSON。当前切片位置是转换后 Markdown 的偏移，尚未把每个切片映射回原 PDF 页面坐标。
+
+### 先试 Word
+
+1. Jenkins 构建保留 `WITH_DOCLING=true`；无需勾选 `DOCLING_DOWNLOAD_MODELS`。镜像安装固定版本 Docling 及 CPU 版 Torch，流水线增加无网络 DOCX 标题、正文、表格及结构化 JSON 冒烟检查。
+2. 在你维护的服务器部署 `.env` 中设置 `AI_KNOWLEDGE_PARSER=docling`，然后由 Jenkins 发布后端和 worker。已有 `.env` 不会被 `.env.example` 自动覆盖。默认 `basic` 保持原解析器；仅安装 SDK 不会自动切换。
+3. 上传 DOCX 或重建一个未用于正式发布的测试版本，查看版本详情接口中的 `markdown` 和 `segments[].structure`，核对后再发布。TXT/MD 仍直接读取，不启动 SDK。
+
+### 再试 PDF / OCR
+
+PDF 版式分析需要本地模型。可在 Jenkins 勾选 `WITH_DOCLING=true` 和 `DOCLING_DOWNLOAD_MODELS=true`，构建阶段通过 `docling-tools models download --output-dir /opt/docling/models` 预下载到镜像。首次构建和镜像体积会增加，构建节点需能访问 PyTorch CPU wheel 源、PyPI 及模型下载源。运行时设置：
+
+```dotenv
+AI_KNOWLEDGE_PARSER=docling
+AI_DOCLING_ARTIFACTS_PATH=/opt/docling/models
+AI_DOCLING_OCR=false
+AI_DOCLING_THREADS=2
+AI_DOCLING_TIMEOUT=300
+```
+
+扫描件试用时把 `AI_DOCLING_OCR` 改为 `true`，使用本地 RapidOCR/ONNX CPU 引擎。也可预先准备同版本模型并自行挂载到容器，再配置对应路径。当前没有新增默认模型数据卷；不预下载、不挂载模型时，Word 可试用，PDF 会明确报模型未准备。
+
+不配置外部解析 API，不启用 Docling 远程服务及外部插件。运行时设置 Hugging Face 离线标志；缺少依赖、模型、超时或部分转换失败均记录失败，不悄悄退回基础解析，不把残缺结果发布。模型下载只应在明确的准备阶段进行。
+
+`AI_KNOWLEDGE_PARSER=basic` 可恢复原解析路径；无需删除知识库。解析器、SDK 版本及 OCR 选项参与新版本指纹，旧已发布资料不会被自动重算。`WITH_DOCLING=false` 可构建不含 SDK 的镜像，此时 `.env` 必须使用 `basic`。本次无数据库迁移，未直接部署服务器。
+
+本地单独安装可使用 `python -m pip install -r requirements.docling.txt`；Linux CPU 环境可先安装 Dockerfile 中固定的 CPU Torch wheels，避免引入 CUDA 依赖。验证命令为 `HF_HUB_OFFLINE=1 python scripts/ci/docling_smoke.py`（Windows 用环境变量语法设置）。该脚本使用临时生成的 Word，不需要真实文档、数据库或模型权重；PDF/OCR 效果仍需用准备好模型的环境和真实样本验证。

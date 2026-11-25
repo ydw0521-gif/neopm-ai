@@ -5,9 +5,10 @@ import json
 import regex
 
 from ai.errors import AIError
+from ai.conf import option
 
 
-ENGINE_REVISION = '2-configurable'
+ENGINE_REVISION = '4-docling-sdk'
 DEFAULT_CONFIG = {'mode': 'auto', 'chunk_size': 700, 'chunk_overlap': 80}
 FIELDS = {'mode', 'chunk_size', 'chunk_overlap', 'heading_level', 'separators', 'pattern', 'keep_separator'}
 REGEX_TIMEOUT = 0.1
@@ -71,5 +72,7 @@ def normalize_config(value=None):
 
 
 def config_fingerprint(config):
-    value = {'engine': ENGINE_REVISION, 'config': normalize_config(config)}
+    value = {'engine': ENGINE_REVISION, 'config': normalize_config(config),
+             'parser': str(option('KNOWLEDGE_PARSER', 'basic')),
+             'docling': '2.152.0', 'ocr': str(option('DOCLING_OCR', 'false')).lower() in ('true', '1', 'yes')}
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()

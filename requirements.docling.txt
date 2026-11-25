@@ -1,0 +1,6 @@
+# 按需安装，保留现有框架版本约束；包含 PDF 版式模型与本地 OCR。
+-c requirements.lock.txt
+docling-slim[convert-core,format-docx,format-pdf,models-local,feat-ocr-rapidocr-onnx,cli]==2.152.0
+docling-core==2.108.0
+docling-parse==7.27.1
+docling-ibm-models==4.0.4

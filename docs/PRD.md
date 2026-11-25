@@ -2023,3 +2023,13 @@ Content-Type: application/json
 ## 2026-11-24 · 渠道并发与 Web 吞吐优化
 
 提高管理台渠道吞吐：Web 使用可配置 gthread（默认 2 进程 × 16 线程）；渠道和新模型默认并发 8，渠道与模型并发 API 支持 1–64。已有并发值保留，由管理员按模型能力调整。数据库按空闲槽位领取每位员工最早的消息，收件和完成事件即时唤醒，维护清理统一交给 maintenance。
+
+
+## 2026-11-24 · 知识文档转 Markdown 后切分
+
+知识库上传直接支持 DOCX、文字型 PDF、TXT、Markdown；入库先转换为 Markdown，再按原知识库分段规则切片及向量化。保留加密原件和转换正文，版本详情可查看转换内容。扫描件仍需 OCR，复杂 PDF 布局和图片不保证还原。原已发布版本不自动重算，主动重建后需核对并发布。
+
+
+## 2026-11-25 · 本地 Docling SDK 试接入
+
+增加可选 Docling 本地 SDK 路径，复用现有 Celery worker，不增加解析服务。PDF/DOCX 可按开关转换为 Markdown 和结构化 JSON，TXT/MD 不变。CPU 默认两线程，超时终止；保留原文件及权限、版本、人工发布流程。Jenkins 可安装 SDK、预下载模型并执行离线 Word 冒烟。默认 basic，PDF/OCR 需准备模型，用户自行通过 Jenkins 发布。

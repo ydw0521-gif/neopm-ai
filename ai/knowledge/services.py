@@ -14,7 +14,6 @@ from rest_framework.exceptions import PermissionDenied
 
 from ai.conf import integer
 from ai.errors import AIError
-from ai.files import extract_file
 from ai.identity import tenant_for
 from ai.security import decrypt, encrypt
 from ai.services import invoke
@@ -23,6 +22,7 @@ from .models import EmbeddingConfiguration, KnowledgeBase, KnowledgeDocument, Kn
 from . import index
 from .chunking import split_segments
 from .configuration import normalize_config, config_fingerprint
+from .markdown import parse_markdown
 
 
 def authorize(user, tenant_id, manage=False):
@@ -64,6 +64,9 @@ def version_data(item, body=False):
         'published_at': item.published_at.isoformat() if item.published_at else None}
     if body:
         result['segments'] = json.loads(decrypt(item.encrypted_segments)) if item.encrypted_segments else []
+        converted = bool(result['segments']) and all(s.get('format') == 'markdown' for s in result['segments'])
+        result['content_format'] = 'markdown' if converted else 'plain_text'
+        result['markdown'] = '\n\n'.join(s['text'] for s in result['segments']) if converted else None
         result['chunks'] = [{'id': str(row.pk), 'location': row.location, 'text': decrypt(row.encrypted_text)}
                             for row in item.chunks.order_by('sequence')]
     return result
@@ -158,8 +161,7 @@ def process(version_id):
             user = get_user_model().objects.get(pk=item.owner_id)
             authorize(user, item.tenant_id, True)
             raw = base64.b64decode(decrypt(item.encrypted_source))
-            name = item.filename[:-3] + '.txt' if item.filename.lower().endswith('.md') else item.filename
-            segments = extract_file(name, raw, max_chars=100000)
+            segments = parse_markdown(item.filename, raw)
             chunks = split_segments(segments, item.chunking_config)
             KnowledgeVersion.objects.filter(pk=item.pk, run_id=token, status='running').update(
                 encrypted_segments=encrypt(json.dumps(segments, ensure_ascii=False)), stage='embedding')
