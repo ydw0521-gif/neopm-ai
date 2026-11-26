@@ -166,3 +166,6 @@ class ModelServiceHost(TenantRecord):
     class Meta:
         db_table = 'ai_model_service_host'
         constraints = [models.UniqueConstraint(fields=['tenant_id', 'hostname'], name='ai_model_host_tenant_name')]
+
+
+from .insights.models import DataSource, DataConversation, DataQuestion

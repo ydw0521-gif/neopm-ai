@@ -5,12 +5,10 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import timedelta
-
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from ops.events import CONTEXT, emit, log_context
-
 from .agent_tools import ToolContext, build_tools
 from .conf import integer
 from .errors import AIError

@@ -8,6 +8,7 @@ app_name = 'ai'
 from .model_host_views import ModelHostsView
 
 urlpatterns = [
+    path('insights/', include('ai.insights.urls')),
     path('model-hosts/', ModelHostsView.as_view(), name='model-hosts'),
     path('knowledge/', include('ai.knowledge.urls')),
     path('agent/options/', agent.OptionsView.as_view(), name='agent-options'),
