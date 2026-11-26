@@ -30,6 +30,7 @@ class DataConversation(TenantRecord):
     owner_id = models.PositiveBigIntegerField(db_index=True)
     source = models.ForeignKey(DataSource, on_delete=models.PROTECT)
     title = models.CharField(max_length=100, default='新问数会话')
+    configuration = models.ForeignKey('ai.ModelConfiguration', null=True, blank=True, on_delete=models.PROTECT)
 
     class Meta:
         db_table = 'ai_data_conversation'

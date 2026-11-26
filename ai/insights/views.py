@@ -167,6 +167,7 @@ class MetadataView(InsightView):
 
 class ConversationInput(StrictSerializer):
     source_id=serializers.IntegerField(min_value=1)
+    configuration_id=serializers.IntegerField(min_value=1,required=False)
 
 
 class ConversationsView(InsightView):
@@ -178,7 +179,8 @@ class ConversationsView(InsightView):
         serializer=ConversationInput(data=request.data);serializer.is_valid(raise_exception=True)
         source=services.source_for(self.tenant_id,serializer.validated_data['source_id'],True)
         if not source.metadata:raise AIError('metadata_required','请管理员先同步表结构。',409)
-        item=DataConversation.objects.create(tenant_id=self.tenant_id,owner_id=request.user.pk,source=source)
+        selected=services.configuration(request.user,self.tenant_id,serializer.validated_data.get('configuration_id'))
+        item=DataConversation.objects.create(tenant_id=self.tenant_id,owner_id=request.user.pk,source=source,configuration=selected)
         return response(services.present(item,request.user,self.tenant_id),201)
 
 

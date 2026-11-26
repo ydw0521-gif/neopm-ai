@@ -57,7 +57,7 @@ def present(item,user,tenant_id):
     for question in questions:
         record=question_data(question,source,user,tenant_id)
         records.append(record)
-    return {'id':str(item.pk),'source_id':source.pk,'title':item.title,'questions':records}
+    return {'id':str(item.pk),'source_id':source.pk,'configuration_id':item.configuration_id,'title':item.title,'questions':records}
 
 
 def model_json(content):
@@ -97,10 +97,18 @@ def ask(user,tenant_id,conversation,question,request_id,configuration_id=None):
     question=question.strip()
     user.refresh_from_db()
     tenant_for(user,str(tenant_id))
-    selected_model=configuration(user,tenant_id,configuration_id)
+    if conversation.configuration_id and configuration_id not in (None,conversation.configuration_id):
+        raise AIError('conversation_model_fixed','会话模型已固定，请新建问数以选择其他模型。',409)
+    selected_model=configuration(user,tenant_id,conversation.configuration_id or configuration_id,pinned=bool(conversation.configuration_id))
     with transaction.atomic():
         source=DataSource.objects.select_for_update().get(pk=conversation.source_id,tenant_id=tenant_id)
         if not source.is_enabled:raise AIError('data_source_disabled','数据源已停用。',409)
+        # Older sessions adopt their resolved model on the next question.
+        locked=DataConversation.objects.select_for_update().get(pk=conversation.pk)
+        if locked.configuration_id and locked.configuration_id!=selected_model.pk:
+            raise AIError('conversation_model_fixed','会话模型已更新，请刷新后重试。',409)
+        if not locked.configuration_id:
+            locked.configuration_id=selected_model.pk;locked.save(update_fields=['configuration','updated_at'])
         existing=conversation.questions.filter(request_id=request_id).first()
         if existing:
             if decrypt(existing.encrypted_question)!=question:

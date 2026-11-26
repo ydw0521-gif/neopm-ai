@@ -198,3 +198,31 @@ class InsightAPITests(TestCase):
         request.ops_tenant_id=self.tenant.pk;request.ops_body={'question':'confidential-question'}
         result=http_exchange(request,Response({'rows':[['confidential-result']]}))
         self.assertNotIn('confidential',json.dumps(result))
+
+
+    def test_new_conversation_persists_selected_model_and_restores_it(self):
+        alternate=ModelConfiguration.objects.create(tenant_id=self.tenant.pk,name='alternate',model='other',base_url='https://models.example.com/v1',encrypted_api_key=encrypt('key'))
+        r=self.client.post(self.prefix+'conversations/',{'source_id':self.source.pk,'configuration_id':alternate.pk},format='json')
+        self.assertEqual(r.status_code,201,r.data)
+        cid=r.data['data']['id']
+        self.assertEqual(r.data['data']['configuration_id'],alternate.pk)
+        self.assertEqual(self.client.get(self.prefix+f'conversations/{cid}/').data['data']['configuration_id'],alternate.pk)
+        with patch('ai.insights.services.invoke',return_value=json.dumps({'clarification':'补充时间'})) as model:
+            self.send(cid)
+            self.assertEqual(model.call_args.args[0],alternate.pk)
+        r=self.client.post(self.prefix+f'conversations/{cid}/questions/',{'question':'test','request_id':str(uuid.uuid4()),'configuration_id':self.model.pk},format='json')
+        self.assertEqual(r.status_code,409)
+
+    def test_new_conversation_rejects_model_from_another_tenant(self):
+        other=Tenant.objects.create(name='foreign-model')
+        config=ModelConfiguration.objects.create(tenant_id=other.pk,name='foreign',model='foreign',base_url='https://models.example.com/v1',encrypted_api_key=encrypt('key'))
+        r=self.client.post(self.prefix+'conversations/',{'source_id':self.source.pk,'configuration_id':config.pk},format='json')
+        self.assertEqual(r.status_code,503)
+        self.assertFalse(DataConversation.objects.exists())
+
+    def test_old_conversation_adopts_default_model_on_first_new_question(self):
+        item=DataConversation.objects.create(tenant_id=self.tenant.pk,owner_id=self.user.pk,source=self.source)
+        self.assertIsNone(item.configuration_id)
+        with patch('ai.insights.services.invoke',return_value=json.dumps({'clarification':'补充时间'})):
+            self.send(str(item.pk))
+        item.refresh_from_db();self.assertEqual(item.configuration_id,self.model.pk)
