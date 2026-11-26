@@ -52,3 +52,38 @@ class DataQuestion(TenantRecord):
         db_table = 'ai_data_question'
         ordering = ['id']
         constraints = [models.UniqueConstraint(fields=['conversation', 'request_id'], name='ai_data_question_request')]
+
+
+class DataDashboard(TenantRecord):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner_id = models.PositiveBigIntegerField(db_index=True)
+    name = models.CharField(max_length=100)
+    description = models.CharField(max_length=1000, blank=True)
+    revision = models.PositiveIntegerField(default=1)
+
+    class Meta:
+        db_table = 'ai_data_dashboard'
+
+
+class DataDashboardCard(TenantRecord):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    dashboard = models.ForeignKey(DataDashboard, on_delete=models.CASCADE, related_name='cards')
+    source = models.ForeignKey(DataSource, on_delete=models.PROTECT)
+    origin_question = models.ForeignKey(DataQuestion, null=True, on_delete=models.SET_NULL)
+    request_id = models.UUIDField()
+    title = models.CharField(max_length=120)
+    presentation = models.JSONField(default=dict)
+    position = models.PositiveIntegerField(default=0)
+    width = models.PositiveIntegerField(default=6)
+    revision = models.PositiveIntegerField(default=1)
+    source_revision = models.PositiveIntegerField()
+    encrypted_sql = models.TextField()
+    encrypted_result = models.TextField(blank=True)
+    refreshed_at = models.DateTimeField(null=True)
+    error_message = models.CharField(max_length=300, blank=True)
+    refresh_token = models.UUIDField(null=True)
+    busy_until = models.DateTimeField(null=True)
+
+    class Meta:
+        db_table = 'ai_data_dashboard_card'
+        constraints = [models.UniqueConstraint(fields=['dashboard', 'request_id'], name='ai_dashboard_card_request')]

@@ -1,7 +1,14 @@
 from django.urls import path
 from . import views
+from . import dashboards
 
 urlpatterns=[
+    path('dashboards/',dashboards.BoardsView.as_view()),
+    path('dashboards/<uuid:pk>/',dashboards.BoardView.as_view()),
+    path('dashboards/<uuid:pk>/cards/',dashboards.CardsView.as_view()),
+    path('dashboards/<uuid:pk>/order/',dashboards.OrderView.as_view()),
+    path('dashboard-cards/<uuid:pk>/',dashboards.CardView.as_view()),
+    path('dashboard-cards/<uuid:pk>/refresh/',dashboards.RefreshView.as_view()),
     path('options/',views.OptionsView.as_view()),
     path('sources/probe/',views.ProbeView.as_view()),
     path('sources/',views.SourcesView.as_view()),

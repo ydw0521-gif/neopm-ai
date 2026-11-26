@@ -168,4 +168,4 @@ class ModelServiceHost(TenantRecord):
         constraints = [models.UniqueConstraint(fields=['tenant_id', 'hostname'], name='ai_model_host_tenant_name')]
 
 
-from .insights.models import DataSource, DataConversation, DataQuestion
+from .insights.models import DataSource, DataConversation, DataQuestion, DataDashboard, DataDashboardCard
