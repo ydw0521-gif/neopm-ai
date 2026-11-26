@@ -14,9 +14,10 @@ from ops.events import CONTEXT, emit, log_context
 from .agent_tools import ToolContext, build_tools
 from .conf import integer
 from .errors import AIError
+from .failover import initial_state, can_fallback, retry_delay, fallback_configuration
 from .files import extract_file
 from .identity import tenant_for
-from .models import AgentConversation, ModelConfiguration, ScenarioSetting
+from .models import AgentConversation, ModelConfiguration, ScenarioSetting, DefaultAnalysisModel
 from .security import decrypt, encrypt
 from .services import default_configuration_id, ensure_enabled, get_task, invoke
 
@@ -59,9 +60,16 @@ def configuration(user, tenant_id, configuration_id=None, *, pinned=False):
 
 def create(user, tenant_id, configuration_id=None):
     ensure_enabled()
-    return AgentConversation.objects.create(owner_id=user.pk, tenant_id=tenant_id,
-        configuration=configuration(user, tenant_id, configuration_id), encrypted_document=encode({
-            'messages': [], 'attachments': {}, 'tasks': [], 'requests': {}, 'events': []}))
+    # 与选择模型使用同一默认绑定视图，避免把显式/旧会话误认作默认来源。
+    with transaction.atomic():
+        binding = DefaultAnalysisModel.objects.select_for_update().filter(tenant_id=tenant_id).first()
+        selected = configuration(user, tenant_id, configuration_id)
+        source = 'default' if binding and binding.configuration_id == selected.pk else 'other'
+        state = initial_state(source, binding.fallback_configuration_id if source == 'default' else None)
+        state['request_options'] = {key: getattr(selected, key) for key in ('max_output_tokens', 'json_mode', 'thinking_mode')}
+        return AgentConversation.objects.create(owner_id=user.pk, tenant_id=tenant_id,
+            configuration=selected, encrypted_document=encode({
+                'messages': [], 'attachments': {}, 'tasks': [], 'requests': {}, 'events': [], 'model_binding': state}))
 
 
 def present(conversation, user, tenant_id):
@@ -145,12 +153,56 @@ def run_agent(conversation, user, tenant_id, document, request_id):
         def _parse_provider_response_delta(self, response):
             return response
 
+    binding = document.get('model_binding', {})
+    actual = [conversation.configuration_id]
+
     def caller(messages, tools):
         try:
-            return invoke(conversation.configuration_id, tenant_id, user.pk, messages, purpose='agent', tools=tools)
+            if not binding:
+                return invoke(conversation.configuration_id, tenant_id, user.pk, messages, purpose='agent', tools=tools)
+            from types import SimpleNamespace
+            primary = SimpleNamespace(pk=conversation.configuration_id, **binding['request_options'])
+            from .circuit import blocked
+            if actual[0] == conversation.configuration_id and binding['source'] == 'default' and binding['fallback_id'] and blocked(tenant_id, actual[0]):
+                actual[0] = fallback_configuration(tenant_id, primary, binding['fallback_id'], messages, tools).pk
+            if actual[0] != conversation.configuration_id:
+                return call_backup(messages, tools, primary)
+            for attempt in range(min(integer('MAX_RETRIES', 2), 2)+1):
+                check()
+                if actual[0] != conversation.configuration_id:
+                    fallback_configuration(tenant_id, primary, actual[0], messages, tools)
+                try:
+                    return invoke(actual[0], tenant_id, user.pk, messages, purpose='agent', tools=tools,
+                                  request_options=binding['request_options'])
+                except AIError as error:
+                    count = attempt % 3
+                    delay = retry_delay(error, count, remaining=240-(time.monotonic()-started), agent=True)
+                    if count < min(integer('MAX_RETRIES', 2), 2) and delay is not None:
+                        time.sleep(delay)
+                        continue
+                    if actual[0] == conversation.configuration_id and binding['source'] == 'default' and binding['fallback_id'] and can_fallback(error):
+                        candidate = fallback_configuration(tenant_id, primary, binding['fallback_id'], messages, tools)
+                        actual[0] = candidate.pk
+                        # 不重新进入 agent.run：已成功工具及其结果仍保留在当前 messages 中。
+                        return call_backup(messages, tools, primary)
+                    raise
+            raise AIError('retry_exhausted', '模型调用次数已达上限。', 503)
         except AIError as error:
             model_errors.append(error)
             raise
+
+    def call_backup(messages, tools, primary):
+        for retry in range(min(integer('MAX_RETRIES', 2), 2)+1):
+            check()
+            fallback_configuration(tenant_id, primary, actual[0], messages, tools)
+            try:
+                return invoke(actual[0], tenant_id, user.pk, messages, purpose='agent', tools=tools,
+                              request_options=binding['request_options'], fallback_primary=primary)
+            except AIError as error:
+                delay = retry_delay(error, retry, remaining=240-(time.monotonic()-started), agent=True)
+                if retry == min(integer('MAX_RETRIES', 2), 2) or delay is None:
+                    raise
+                time.sleep(delay)
 
     functions = build_tools(ToolContext(conversation, user, tenant_id, document, request_id, check))
     attachments = [{'id': key, 'name': item['name']} for key, item in document['attachments'].items()]

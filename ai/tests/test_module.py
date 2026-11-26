@@ -301,11 +301,60 @@ class ModuleTests(TestCase):
         self.assertEqual(task.status, 'timed_out')
         self.assertEqual(CallAttempt.objects.get().status, 'unknown')
 
+    def test_retry_after_short_wait_is_honored_outside_call(self):
+        task = self.make_task()
+        error = AIError('rate_limited', '限流', 503, retryable=True, retry_after=4)
+        from datetime import timedelta
+        now = timezone.now()
+        with patch('ai.services.provider.complete', side_effect=[error, (summary(), {})]) as call, \
+             patch('ai.services.time.sleep') as sleep, patch('ai.services.enqueue'):
+            services.run_task(task.pk)
+            task.refresh_from_db()
+            self.assertEqual(task.status, AnalysisTask.PENDING)
+            self.assertGreaterEqual(task.execution_state['not_before'], now.timestamp()+4)
+            self.assertFalse(CallAttempt.objects.filter(status='running').exists())
+            self.configuration.refresh_from_db()
+            self.assertEqual(self.configuration.calls_used, 1)
+            services.run_task(task.pk)  # 提前投递不能重放。
+            self.assertEqual(call.call_count, 1)
+            with patch('ai.services.timezone.now', return_value=now+timedelta(seconds=5)):
+                services.run_task(task.pk)
+            sleep.assert_not_called()
+        task.refresh_from_db()
+        self.assertEqual(task.status, AnalysisTask.SUCCEEDED)
+        self.assertEqual(call.call_count, 2)
+
+    def test_retry_after_long_wait_is_not_truncated(self):
+        task = self.make_task()
+        with patch('ai.services.provider.complete', side_effect=AIError(
+                'rate_limited', '限流', 503, retryable=True, retry_after=31)) as call, \
+             patch('ai.services.time.sleep') as sleep:
+            services.run_task(task.pk)
+        self.assertEqual(call.call_count, 1)
+        sleep.assert_not_called()
+        task.refresh_from_db()
+        self.assertEqual(task.status, AnalysisTask.FAILED)
+        self.assertEqual(task.error_code, 'rate_limited')
+
+    def test_retryable_unknown_does_not_wait_or_replay(self):
+        task = self.make_task()
+        with patch('ai.services.provider.complete', side_effect=AIError(
+                'rate_limited', '限流', 503, retryable=True, unknown=True, retry_after=4)) as call, \
+             patch('ai.services.time.sleep') as sleep:
+            services.run_task(task.pk)
+        self.assertEqual(call.call_count, 1)
+        sleep.assert_not_called()
+        self.assertEqual(CallAttempt.objects.get(task=task).status, 'unknown')
+
     def test_rate_limit_retry_is_bounded_and_counted(self):
         task = self.make_task()
         with patch('ai.services.provider.complete', side_effect=AIError('rate_limited', '限流', 503, retryable=True)) as call:
-            with patch('ai.services.time.sleep'):
-                services.run_task(str(task.pk))
+            from datetime import timedelta
+            now = timezone.now()
+            with patch('ai.services.enqueue'):
+                for seconds in (0, 5, 10):
+                    with patch('ai.services.timezone.now', return_value=now+timedelta(seconds=seconds)):
+                        services.run_task(str(task.pk))
         self.assertEqual(call.call_count, 3)
         self.assertEqual(CallAttempt.objects.count(), 3)
         self.configuration.refresh_from_db()

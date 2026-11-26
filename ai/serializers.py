@@ -28,6 +28,7 @@ class ConfigurationSerializer(serializers.ModelSerializer):
                   'has_api_key', 'is_enabled', 'revision', 'connect_timeout', 'response_timeout',
                   'max_output_tokens', 'thinking_mode', 'json_mode', 'call_limit', 'calls_used',
                   'max_concurrency', 'created_at', 'updated_at')
+        fields += ('capabilities',)
         read_only_fields = ('revision', 'calls_used', 'created_at', 'updated_at')
         # 租户由后端赋值，租户内配置名称的唯一性由视图处理数据库约束异常。
         validators = []
@@ -53,6 +54,18 @@ class ConfigurationSerializer(serializers.ModelSerializer):
         if attrs.get('clear_api_key') and attrs.get('api_key'):
             raise serializers.ValidationError('清除和替换密钥不能同时执行。')
         return attrs
+
+    def validate_capabilities(self, value):
+        flags = {'tools', 'tool_history', 'json_object', 'json_schema', 'thinking_enabled', 'thinking_disabled'}
+        if not isinstance(value, dict) or set(value) - flags - {'context_chars'}:
+            raise serializers.ValidationError('模型能力字段无效。')
+        for key, item in value.items():
+            if key == 'context_chars':
+                if item is not None and (type(item) is not int or item <= 0):
+                    raise serializers.ValidationError('上下文字符容量必须为正整数或 null。')
+            elif item is not None and type(item) is not bool:
+                raise serializers.ValidationError('能力声明必须为 true、false 或 null。')
+        return value
 
     def secret(self, data):
         """处理密钥的替换和清除；界面回传的掩码不会覆盖原密钥。"""
@@ -92,6 +105,7 @@ SCENARIO_CODE_PATTERN = r'\A[a-z][a-z0-9_]{0,49}\Z'
 
 class DefaultModelSerializer(StrictSerializer):
     configuration_id = serializers.IntegerField(min_value=1)
+    fallback_configuration_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
 
 
 class OutputFieldSerializer(StrictSerializer):
@@ -144,6 +158,19 @@ class TaskSerializer(serializers.ModelSerializer):
     failure_info = serializers.SerializerMethodField()
     scenario_name = serializers.SerializerMethodField()
     output_fields = serializers.SerializerMethodField()
+    original_configuration_id = serializers.IntegerField(source='configuration_id', read_only=True)
+    actual_configuration_id = serializers.SerializerMethodField()
+    used_fallback = serializers.SerializerMethodField()
+    fallback_reason = serializers.SerializerMethodField()
+
+    def get_actual_configuration_id(self, obj):
+        return obj.configuration_snapshot.get('id') if obj.status == AnalysisTask.SUCCEEDED else None
+
+    def get_used_fallback(self, obj):
+        return obj.status == AnalysisTask.SUCCEEDED and obj.execution_state.get('switched') is True
+
+    def get_fallback_reason(self, obj):
+        return obj.execution_state.get('reason', '') if self.get_used_fallback(obj) else ''
 
     def get_output_fields(self, obj):
         return obj.scenario_snapshot.get('schema', [])
@@ -160,4 +187,5 @@ class TaskSerializer(serializers.ModelSerializer):
         fields = ('id', 'scenario', 'scenario_name', 'scenario_version', 'output_fields', 'configuration_snapshot', 'source_type',
                   'source_id', 'parameters', 'status', 'stage', 'error_code', 'error_message', 'failure_info',
                   'result', 'sources', 'retry_of', 'created_at', 'started_at', 'finished_at')
+        fields += ('original_configuration_id', 'actual_configuration_id', 'used_fallback', 'fallback_reason')
         read_only_fields = fields

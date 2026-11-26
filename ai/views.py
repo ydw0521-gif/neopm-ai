@@ -139,8 +139,15 @@ class ConfigurationTestView(ConfigurationDetailView):
     def post(self, request, pk):
         configuration = self.configuration(pk)
         logger.info('开始测试模型连接：%s', configuration.model, extra={'fields': {'configuration_id': pk, 'model': configuration.model}})
-        invoke(pk, self.tenant_id, request.user.pk,
-               [{'role': 'user', 'content': 'Return a JSON object {"ok": true}.'}], purpose='connection_test')
+        from . import circuit
+        lease = circuit.claim(self.tenant_id, pk)
+        succeeded = False
+        try:
+            invoke(pk, self.tenant_id, request.user.pk,
+                   [{'role': 'user', 'content': 'Return a JSON object {"ok": true}.'}], purpose='connection_test', probe=bool(lease))
+            succeeded = True
+        finally:
+            circuit.finish(self.tenant_id, pk, lease, succeeded)
         logger.info('模型连接测试通过：%s', configuration.model, extra={'fields': {'configuration_id': pk, 'model': configuration.model}})
         return response({'connected': True, 'notice': '连接测试已计入调用次数，可能产生费用。'})
 
@@ -148,7 +155,9 @@ class ConfigurationTestView(ConfigurationDetailView):
 class DefaultModelView(AIView):
     def get(self, request):
         self.admin()
-        return response({'configuration_id': default_configuration_id(self.tenant_id)})
+        binding = DefaultAnalysisModel.objects.filter(tenant_id=self.tenant_id).first()
+        return response({'configuration_id': binding.configuration_id if binding else None,
+                         'fallback_configuration_id': binding.fallback_configuration_id if binding else None})
 
     def put(self, request):
         self.admin()
@@ -158,9 +167,19 @@ class DefaultModelView(AIView):
         if not ModelConfiguration.objects.filter(tenant_id=self.tenant_id, pk=configuration_id,
                 protocol='chat_completions', is_enabled=True).exclude(encrypted_api_key='').exists():
             raise AIError('configuration_unavailable', '请选择本租户已启用且配置密钥的文本模型。')
-        DefaultAnalysisModel.objects.update_or_create(tenant_id=self.tenant_id,
-            defaults={'configuration_id': configuration_id})
-        return response(serializer.data)
+        with transaction.atomic():
+            binding = DefaultAnalysisModel.objects.select_for_update().filter(tenant_id=self.tenant_id).first()
+            fallback_id = serializer.validated_data.get('fallback_configuration_id', binding.fallback_configuration_id if binding else None)
+            if fallback_id == configuration_id:
+                if 'fallback_configuration_id' in serializer.validated_data:
+                    raise AIError('invalid_fallback', '主模型和备用模型不能相同。')
+                fallback_id = None
+            if fallback_id is not None and not ModelConfiguration.objects.filter(tenant_id=self.tenant_id,
+                    pk=fallback_id, protocol='chat_completions', is_enabled=True).exclude(encrypted_api_key='').exists():
+                raise AIError('invalid_fallback', '请选择本租户已启用且配置密钥的备用文本模型。')
+            DefaultAnalysisModel.objects.update_or_create(tenant_id=self.tenant_id,
+                defaults={'configuration_id': configuration_id, 'fallback_configuration_id': fallback_id})
+        return response({'configuration_id': configuration_id, 'fallback_configuration_id': fallback_id})
 
 
 def scenario_entry(code, definition, setting=None, default_id=None):

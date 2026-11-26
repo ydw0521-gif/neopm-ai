@@ -32,6 +32,7 @@ class ModelConfiguration(TenantRecord):
     call_limit = models.PositiveIntegerField(default=0)  # 兼容旧字段，已停止按累计调用量阻断。
     calls_used = models.PositiveIntegerField(default=0)  # 含连接测试、失败调用和重试。
     max_concurrency = models.PositiveIntegerField(default=8)
+    capabilities = models.JSONField(default=dict, blank=True)  # 显式能力声明；缺失/null 均表示未知。
 
     class Meta:
         db_table = 'ai_model_configuration'
@@ -49,9 +50,13 @@ class DefaultAnalysisModel(TenantRecord):
     """每个租户统一使用的文本模型。"""
     tenant_id = models.PositiveBigIntegerField(unique=True)
     configuration = models.ForeignKey(ModelConfiguration, on_delete=models.PROTECT)
+    fallback_configuration = models.ForeignKey(ModelConfiguration, on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='+')
 
     class Meta:
         db_table = 'ai_default_analysis_model'
+        constraints = [models.CheckConstraint(check=~models.Q(configuration=models.F('fallback_configuration')),
+                                              name='ai_default_distinct_fallback')]
 
 
 class ScenarioSetting(TenantRecord):
@@ -87,6 +92,7 @@ class AnalysisTask(TenantRecord):
     scenario_snapshot = models.JSONField(default=dict, blank=True)
     configuration = models.ForeignKey(ModelConfiguration, on_delete=models.PROTECT)
     configuration_snapshot = models.JSONField(default=dict)
+    execution_state = models.JSONField(default=dict, blank=True)  # v1 结构由 failover.initial_state 统一创建。
     source_type = models.CharField(max_length=40, blank=True)
     source_id = models.PositiveBigIntegerField(null=True, blank=True)
     parameters = models.JSONField(default=dict)

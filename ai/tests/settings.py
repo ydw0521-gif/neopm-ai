@@ -26,3 +26,6 @@ AI_USER_TENANT_FIELD = 'tenant_id'
 AI_BUSINESS_BACKEND = 'ai.tests.host.business.FixtureBusinessBackend'
 
 LOGGING = {'version': 1, 'disable_existing_loggers': False, 'handlers': {'null': {'class': 'logging.NullHandler'}}, 'loggers': {'neopm.runtime': {'handlers': ['null'], 'propagate': False}}}
+
+# 熔断真实 Redis 验证由专项显式启用，普通回归不访问网络。
+AI_CIRCUIT_ENABLED = False

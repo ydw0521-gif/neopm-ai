@@ -11,11 +11,11 @@ from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied
 
 from ops.events import CONTEXT, emit, log_context, update_context
-from ops.exchanges import capture_exchange
-from . import provider
+from . import provider, circuit
 from .conf import enabled, integer
 from .context import check_sources, collect
 from .errors import AIError
+from .failover import retry_delay, initial_state, can_fallback, fallback_configuration
 from .identity import tenant_for
 from .models import AnalysisTask, CallAttempt, ModelConfiguration, ScenarioSetting, AgentConversation, DefaultAnalysisModel
 from .scenarios import SCENARIOS, messages, scenario, validate_output
@@ -33,12 +33,14 @@ def default_configuration_id(tenant_id):
     return DefaultAnalysisModel.objects.filter(tenant_id=tenant_id).values_list('configuration_id', flat=True).first()
 
 
-def configuration_for(tenant_id, code, configuration_id=None, *, pinned=False):
+def configuration_for(tenant_id, code, configuration_id=None, *, pinned=False, selection=False):
     """新任务优先使用租户默认模型。已入队任务保留受理时的模型。"""
     setting = ScenarioSetting.objects.filter(tenant_id=tenant_id, scenario=code).first()
     if setting and not setting.is_enabled:
         raise AIError('scenario_disabled', '该 AI 场景已停用。')
-    default_id = default_configuration_id(tenant_id)
+    binding = DefaultAnalysisModel.objects.filter(tenant_id=tenant_id).first()
+    default_id = binding.configuration_id if binding else None
+    source = 'default' if default_id else 'scenario' if setting and setting.configuration_id else 'explicit' if configuration_id else 'sole_available'
     bound_id = setting.configuration_id if setting else None
     if default_id is None and bound_id and configuration_id and configuration_id != bound_id:
         raise AIError('invalid_configuration', '所选配置与场景配置不匹配。')
@@ -54,7 +56,7 @@ def configuration_for(tenant_id, code, configuration_id=None, *, pinned=False):
     configuration = ModelConfiguration.objects.filter(tenant_id=tenant_id, pk=configuration_id).first()
     if not configuration or configuration.protocol != 'chat_completions' or not configuration.is_enabled or not configuration.encrypted_api_key:
         raise AIError('configuration_unavailable', '模型配置不存在、已停用或未配置密钥。', 503)
-    return configuration
+    return (configuration, initial_state(source, binding.fallback_configuration_id if binding and source == 'default' else None)) if selection else configuration
 
 
 def enqueue(task_id, countdown=0):
@@ -95,8 +97,8 @@ def create_task(user, tenant_id, data, uploads=(), previous=None):
         existing = AnalysisTask.objects.filter(**scope).first()
         if existing is None:
             check_queue(identity)
-    configuration = existing.configuration if existing else configuration_for(
-        tenant_id, data['scenario'], data.get('configuration_id'))
+    configuration, execution_state = (existing.configuration, existing.execution_state) if existing else configuration_for(
+        tenant_id, data['scenario'], data.get('configuration_id'), selection=True)
     collection_started = time.monotonic()
     emit('input.started', tenant_id=tenant_id, actor_id=user.pk, scenario=data['scenario'])
     if previous:
@@ -109,6 +111,8 @@ def create_task(user, tenant_id, data, uploads=(), previous=None):
     emit('input.completed', tenant_id=tenant_id, actor_id=user.pk, scenario=data['scenario'],
          source_count=len(context['sources']), file_count=len(uploads), context_chars=len(json.dumps(context['sources'], ensure_ascii=False)),
          duration_ms=int((time.monotonic() - collection_started) * 1000))
+    if not existing:
+        execution_state['request_options'] = {key: getattr(configuration, key) for key in ('max_output_tokens', 'json_mode', 'thinking_mode')}
     parameters = {key: str(data[key]) for key in ('date_from', 'date_to') if data.get(key)}
     payload = {'scenario': data['scenario'], 'configuration': configuration.pk,
                'source_type': data.get('source_type', ''), 'source_id': data.get('source_id'),
@@ -131,7 +135,7 @@ def create_task(user, tenant_id, data, uploads=(), previous=None):
                         source_type=payload['source_type'], source_id=payload['source_id'], parameters=parameters,
                         encrypted_input=encrypt(json.dumps(context, ensure_ascii=False)), input_hash=input_digest(configuration.pk),
                         sources=[{key: value for key, value in source.items() if key != 'text'} for source in context['sources']],
-                        retry_of=previous)
+                        retry_of=previous, execution_state=execution_state)
         except IntegrityError:
             task = AnalysisTask.objects.get(**scope)
             created = False
@@ -182,16 +186,18 @@ def cancel_task(task):
     return task
 
 
-def invoke(configuration_id, tenant_id, owner_id, prompt, task=None, purpose='analysis', tools=None, embeddings=False):
+def invoke(configuration_id, tenant_id, owner_id, prompt, task=None, purpose='analysis', tools=None, embeddings=False, request_options=None, fallback_primary=None, health_scope=None, probe=False):
     """锁定系统与模型预留并发槽位，调用模型并统计用量，不限制累计消耗。"""
     ensure_enabled()
     owner = get_user_model().objects.get(pk=owner_id)
     access_scope = 'knowledge' if embeddings else 'agent' if purpose == 'agent' else 'analysis'
+    if purpose == 'health_check' and health_scope in ('analysis', 'agent'):
+        access_scope = health_scope
     with client_lock(owner, access_scope) as identity:
         check_model_slots(identity)
         configuration = ModelConfiguration.objects.select_for_update().get(pk=configuration_id, tenant_id=tenant_id)
         if task:
-            current_task = AnalysisTask.objects.select_for_update().get(pk=task.pk)
+            current_task = AnalysisTask.objects.select_for_update().get(pk=task.pk, tenant_id=tenant_id)
             if current_task.status != AnalysisTask.RUNNING:
                 raise AIError('task_cancelled', '任务已取消或终止。', 409)
         if not configuration.is_enabled or not configuration.encrypted_api_key:
@@ -203,6 +209,28 @@ def invoke(configuration_id, tenant_id, owner_id, prompt, task=None, purpose='an
         active = CallAttempt.objects.filter(configuration=configuration, status='running').count()
         if active >= configuration.max_concurrency:
             raise AIError('concurrency_limit', 'AI 并发调用已达上限，请稍后重试。', 429)
+        if task and current_task.execution_state.get('switched'):
+            from types import SimpleNamespace
+            primary = SimpleNamespace(pk=current_task.configuration_id, **current_task.execution_state['request_options'])
+            fallback_configuration(tenant_id, primary, configuration_id, prompt, check_circuit=False)
+        if fallback_primary is not None:
+            fallback_configuration(tenant_id, fallback_primary, configuration_id, prompt, tools, check_circuit=False)
+        if purpose == 'health_check' or probe:
+            configuration.connect_timeout = min(configuration.connect_timeout, 5)
+            configuration.response_timeout = min(configuration.response_timeout, 10)
+        if request_options:
+            for key in ('max_output_tokens', 'json_mode', 'thinking_mode'):
+                setattr(configuration, key, request_options[key])
+        if task and current_task.execution_state.get('version') == 1:
+            state = dict(current_task.execution_state)
+            counts = dict(state['counts'])
+            count = counts.get(str(configuration_id), 0)
+            if count >= min(integer('MAX_RETRIES', 2), 2) + 1:
+                raise AIError('retry_exhausted', '模型调用次数已达上限。', 503)
+            counts[str(configuration_id)] = count + 1
+            state.update(counts=counts, actual_id=configuration_id)
+            current_task.execution_state = state
+            current_task.save(update_fields=['execution_state', 'updated_at'])
         call_started = timezone.now()
         deadline = call_started + timedelta(seconds=configuration.connect_timeout + configuration.response_timeout + 5)
         attempt = CallAttempt.objects.create(tenant_id=tenant_id, owner_id=owner_id, configuration=configuration,
@@ -214,7 +242,8 @@ def invoke(configuration_id, tenant_id, owner_id, prompt, task=None, purpose='an
             # 任务期限只可后延不可缩短：调用窗口若截断任务预算，模型返回后的校验阶段会被回收命令判超时并丢弃已付费结果。
             budget = (current_task.started_at or call_started) + timedelta(seconds=integer('TASK_TIMEOUT', 600))
             AnalysisTask.objects.filter(pk=task.pk, status=AnalysisTask.RUNNING).update(
-                deadline_at=max(deadline, budget), configuration_snapshot=configuration.snapshot(), stage='model_call')
+                deadline_at=max(deadline, budget, current_task.deadline_at or budget), configuration_snapshot=configuration.snapshot(), stage='model_call')
+    circuit_version = circuit.state(tenant_id, configuration_id)[1] if not embeddings else None
     started = time.monotonic()
     log_fields = {'tenant_id': tenant_id, 'actor_id': owner_id, 'task_id': task.pk if task else None,
                   'configuration_id': configuration_id, 'attempt_id': attempt.pk, 'model': configuration.model,
@@ -227,6 +256,8 @@ def invoke(configuration_id, tenant_id, owner_id, prompt, task=None, purpose='an
                               else provider.embed(configuration, api_key, prompt) if embeddings else provider.complete(configuration, api_key, prompt))
         CallAttempt.objects.filter(pk=attempt.pk, status='running').update(
             status='succeeded', finished_at=timezone.now(), duration_ms=int((time.monotonic() - started) * 1000), **usage)
+        if not embeddings and purpose not in ('health_check', 'connection_test'):
+            circuit.record(tenant_id, configuration_id, attempt.pk, circuit_version)
         emit('model.succeeded', source='model', duration_ms=int((time.monotonic() - started) * 1000),
              **log_fields, **usage)
         return content
@@ -237,9 +268,10 @@ def invoke(configuration_id, tenant_id, owner_id, prompt, task=None, purpose='an
         CallAttempt.objects.filter(pk=attempt.pk, status='running').update(
             status='unknown' if error.unknown else 'failed', error_code=error.code,
             finished_at=timezone.now(), duration_ms=int((time.monotonic() - started) * 1000), **failed_usage)
+        if not embeddings and purpose not in ('health_check', 'connection_test'):
+            circuit.record(tenant_id, configuration_id, attempt.pk, circuit_version, error)
         emit('model.failed', source='model', level='ERROR', error_code=error.code,
-             duration_ms=int((time.monotonic() - started) * 1000), **log_fields, **failed_usage,
-             exchange=capture_exchange(error={'code': error.code, 'message': error.message}))
+             duration_ms=int((time.monotonic() - started) * 1000), **log_fields, **failed_usage, unknown=error.unknown)
         raise
     except Exception as error:
         emit('model.failed', source='model', level='ERROR', exc=error, error_code='internal_error', **log_fields)
@@ -267,6 +299,108 @@ def finish_task(task_id, status, failed_step=None, **values):
 
 
 def run_task(task_id):
+    """新任务一次投递最多一次调用；互斥认领与预算预留分属短事务。"""
+    pending = AnalysisTask.objects.filter(pk=task_id, status=AnalysisTask.PENDING).first()
+    if pending is None:
+        return
+    if pending.execution_state.get('version') != 1:
+        return run_legacy_task(task_id)
+    user = get_user_model().objects.get(pk=pending.owner_id)
+    claimed = False
+    try:
+        with client_lock(user) as identity:
+            task = AnalysisTask.objects.select_for_update().filter(
+                pk=task_id, tenant_id=pending.tenant_id, status=AnalysisTask.PENDING).first()
+            if task is None:
+                return
+            now = timezone.now()
+            state = dict(task.execution_state)
+            if state['not_before'] and now.timestamp() < state['not_before']:
+                return  # 提前/重复消息无权覆盖等待进度，原延迟消息仍会到达。
+            if (now-task.created_at).total_seconds() >= integer('QUEUE_TIMEOUT', 3600):
+                raise AIError('queue_timeout', 'AI 任务等待超时。', 503)
+            if task.started_at and now >= task.started_at + timedelta(seconds=integer('TASK_TIMEOUT', 600)):
+                raise AIError('worker_timeout', 'AI 任务执行超时。', 504)
+            if not task_slots_available(identity):
+                transaction.on_commit(lambda: enqueue(task_id, countdown=5))
+                return
+            task.started_at = task.started_at or now
+            task.deadline_at = task.deadline_at or task.started_at + timedelta(seconds=integer('TASK_TIMEOUT', 600))
+            task.status, task.stage = AnalysisTask.RUNNING, 'permissions'
+            task.save(update_fields=['started_at', 'deadline_at', 'status', 'stage', 'updated_at'])
+        claimed = True
+        ensure_enabled()
+        tenant_for(user, str(task.tenant_id))
+        check_sources(task, user)
+        definition = task.scenario_snapshot or scenario(task.scenario, task.tenant_id)
+        if task.scenario_version != definition['version']:
+            raise AIError('scenario_version_changed', '场景版本已变更，请重新创建任务。', 409)
+        context = json.loads(decrypt(task.encrypted_input))
+        prompt = messages(task.scenario, context['sources'], definition)
+        from types import SimpleNamespace
+        state = task.execution_state
+        primary = SimpleNamespace(pk=task.configuration_id, **state['request_options'])
+        if not state['switched'] and state['source'] == 'default' and state['fallback_id'] and not state['counts'] and circuit.blocked(task.tenant_id, task.configuration_id):
+            fallback_configuration(task.tenant_id, primary, state['fallback_id'], prompt)
+            state = dict(state, switched=True, reason='circuit_open')
+            return defer_task(task, state, 0)
+        actual_id = state['fallback_id'] if state['switched'] else task.configuration_id
+        if state['switched']:
+            fallback_configuration(task.tenant_id, primary, actual_id, prompt)
+        configuration_for(task.tenant_id, task.scenario, actual_id, pinned=True)
+        options = {key: getattr(primary, key) for key in ('max_output_tokens', 'json_mode', 'thinking_mode')}
+        try:
+            content = invoke(actual_id, task.tenant_id, user.pk, prompt, task=task, request_options=options)
+        except AIError as error:
+            task.refresh_from_db()
+            state = dict(task.execution_state)
+            count = state['counts'].get(str(actual_id), 0)
+            remaining = (task.started_at + timedelta(seconds=integer('TASK_TIMEOUT', 600))-timezone.now()).total_seconds()
+            delay = retry_delay(error, max(count-1, 0), remaining=remaining)
+            if count and count < min(integer('MAX_RETRIES', 2), 2)+1 and delay is not None:
+                return defer_task(task, state, delay)
+            if not state['switched'] and state['source'] == 'default' and state['fallback_id'] and can_fallback(error):
+                fallback_configuration(task.tenant_id, primary, state['fallback_id'], prompt)
+                state.update(switched=True, reason='safe_error:' + error.code)
+                emit('model_fallback_triggered', level='WARNING', tenant_id=task.tenant_id,
+                     task_id=task.pk, configuration_id=actual_id, actual_configuration_id=state['fallback_id'], error_code=error.code)
+                return defer_task(task, state, 0)
+            raise
+        result = validate_output(task.scenario, content, context['sources'], definition)
+        finish_task(task.pk, AnalysisTask.SUCCEEDED, result=result)
+        task.refresh_from_db()
+        if task.status == AnalysisTask.SUCCEEDED and task.execution_state['switched']:
+            emit('model_fallback_succeeded', tenant_id=task.tenant_id, task_id=task.pk,
+                 original_configuration_id=task.configuration_id, actual_configuration_id=actual_id,
+                 fallback_reason=task.execution_state['reason'])
+    except PermissionDenied:
+        finish_task(task_id, AnalysisTask.FAILED, error_code='permission_denied' if claimed else 'integration_unavailable', error_message='用户或租户权限已失效。')
+    except AIError as error:
+        finish_task(task_id, AnalysisTask.TIMED_OUT if error.code in ('provider_timeout', 'worker_timeout') else AnalysisTask.FAILED,
+                    error_code=error.code, error_message=error.message)
+    except Exception:
+        emit('worker.failed', level='ERROR', tenant_id=pending.tenant_id, task_id=task_id, error_code='internal_error')
+        finish_task(task_id, AnalysisTask.FAILED, error_code='internal_error', error_message='AI 分析异常，请联系管理员。')
+
+
+def defer_task(task, state, delay):
+    """状态与延迟意图先提交；终态/取消优先，重复消息不能重置调用预算。"""
+    with transaction.atomic():
+        current = AnalysisTask.objects.select_for_update().get(pk=task.pk, tenant_id=task.tenant_id)
+        if current.status != AnalysisTask.RUNNING:
+            if current.status == AnalysisTask.CANCELLING:
+                finish_task(task.pk, AnalysisTask.CANCELLED)
+            return
+        state['not_before'] = timezone.now().timestamp() + delay
+        current.execution_state = state
+        current.status, current.stage = AnalysisTask.PENDING, 'retry_wait'
+        current.save(update_fields=['execution_state', 'status', 'stage', 'updated_at'])
+        transaction.on_commit(lambda: enqueue(task.pk, countdown=delay))
+    emit('model_retry_scheduled', tenant_id=task.tenant_id, task_id=task.pk, wait_seconds=delay,
+         retry_count=sum(state['counts'].values()), fallback_reason=state['reason'])
+
+
+def run_legacy_task(task_id):
     """执行分析：复核权限、调用模型、校验输出，且只重试明确可重试的错误。"""
     pending = AnalysisTask.objects.filter(pk=task_id, status=AnalysisTask.PENDING).first()
     if pending is None:
@@ -320,7 +454,12 @@ def run_task(task_id):
             except AIError as error:
                 if not error.retryable or error.unknown or retry == integer('MAX_RETRIES', 2):
                     raise
-                time.sleep(min(2 ** retry, 5))
+                remaining = (task.started_at + timedelta(seconds=integer('TASK_TIMEOUT', 600)) - timezone.now()).total_seconds()
+                delay = retry_delay(error, retry, remaining=remaining)
+                # 长等待必须留给持久化延迟重投处理；接入前保守结束，不能提前重试供应商。
+                if delay is None or delay > 5:
+                    raise
+                time.sleep(delay)
         emit('task.validation', tenant_id=task.tenant_id, actor_id=task.owner_id, task_id=task.pk, stage='validation')
         current_step = 'validate'
         result = validate_output(task.scenario, content, context['sources'], definition)
@@ -362,12 +501,18 @@ def recover_expired():
     AnalysisTask.objects.filter(status=AnalysisTask.PENDING, created_at__lt=queued_cutoff).update(
         status=AnalysisTask.FAILED, stage='finished', finished_at=now, error_code='queue_timeout',
         error_message='AI 任务等待超时，请检查任务队列后重试。')
-    expired = AnalysisTask.objects.filter(status__in=[AnalysisTask.RUNNING, AnalysisTask.CANCELLING], deadline_at__lte=now)
+    # 等待重投仍受首次执行期限约束，不能借 pending 状态无限延寿。
+    expired = AnalysisTask.objects.filter(Q(status__in=[AnalysisTask.RUNNING, AnalysisTask.CANCELLING]) | Q(status=AnalysisTask.PENDING, started_at__isnull=False), deadline_at__lte=now)
     for task_id in list(expired.values_list('pk', flat=True)):
         finish_task(task_id, AnalysisTask.TIMED_OUT, error_code='worker_timeout',
                     error_message='AI 任务超时，外部执行结果及费用可能未知。')
     CallAttempt.objects.filter(status='running', deadline_at__lte=now).update(
         status='unknown', error_code='worker_timeout', finished_at=now)
+    # 只恢复已经提交等待意图的任务；执行中及 unknown 调用绝不重放。
+    waiting = AnalysisTask.objects.filter(status=AnalysisTask.PENDING, stage='retry_wait')
+    for task in waiting.iterator():
+        if task.execution_state.get('not_before', float('inf')) <= now.timestamp():
+            enqueue(task.pk)
 
 
 def cleanup(days=None):
