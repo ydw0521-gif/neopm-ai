@@ -55,6 +55,7 @@ class DataQuestion(TenantRecord):
 
 
 class DataDashboard(TenantRecord):
+    tabs = models.JSONField(default=list, blank=True)
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     owner_id = models.PositiveBigIntegerField(db_index=True)
     name = models.CharField(max_length=100)
@@ -66,6 +67,7 @@ class DataDashboard(TenantRecord):
 
 
 class DataDashboardCard(TenantRecord):
+    tab_id = models.CharField(max_length=36, blank=True, default='')
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     dashboard = models.ForeignKey(DataDashboard, on_delete=models.CASCADE, related_name='cards')
     source = models.ForeignKey(DataSource, on_delete=models.PROTECT)

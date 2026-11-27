@@ -4,7 +4,7 @@ import time
 import uuid
 from datetime import timedelta
 from django.db import transaction
-from django.db.models import Max
+from django.db.models import F,Max
 from django.utils import timezone
 from rest_framework import serializers
 from ai.errors import AIError
@@ -37,7 +37,7 @@ def card_for(user,tenant_id,pk):
 def card_data(item,user,tenant_id):
     source=item.source
     data={'id':str(item.pk),'dashboard_id':str(item.dashboard_id),'title':item.title,'source_name':source.name,
-        'width':item.width,'position':item.position,'revision':item.revision,'presentation':item.presentation,
+        'tab_id':item.tab_id,'width':item.width,'position':item.position,'revision':item.revision,'presentation':item.presentation,
         'refreshed_at':item.refreshed_at,'error_message':item.error_message,
         'refreshing':bool(item.busy_until and item.busy_until>timezone.now())}
     if not source.is_enabled or source.revision!=item.source_revision:
@@ -53,10 +53,29 @@ def card_data(item,user,tenant_id):
 
 
 def board_data(item):
-    return {'id':str(item.pk),'name':item.name,'description':item.description,'revision':item.revision,'updated_at':item.updated_at}
+    return {'id':str(item.pk),'name':item.name,'description':item.description,'tabs':item.tabs,'revision':item.revision,'updated_at':item.updated_at}
+
+
+class TabInput(StrictSerializer):
+    id=serializers.UUIDField()
+    name=serializers.CharField(max_length=60)
+
+
+def valid_tab(board,tab_id):
+    if tab_id and tab_id not in {t['id'] for t in board.tabs}:
+        raise AIError('dashboard_tab_missing','Tab 已删除或不属于此仪表盘，请刷新后重试。',409)
+    return tab_id
 
 
 class BoardInput(StrictSerializer):
+    tabs=TabInput(many=True,required=False)
+
+    def validate_tabs(self,value):
+        if len(value)>12:raise serializers.ValidationError('每个仪表盘最多添加12个 Tab。')
+        ids=[str(t['id']) for t in value]
+        if len(set(ids))!=len(ids):raise serializers.ValidationError('Tab 编号不能重复。')
+        return [{'id':str(t['id']),'name':t['name']} for t in value]
+
     name=serializers.CharField(max_length=100)
     description=serializers.CharField(max_length=1000,allow_blank=True,default='')
     revision=serializers.IntegerField(min_value=1,required=False)
@@ -84,6 +103,11 @@ class BoardView(InsightView):
             item=board_for(request.user,self.tenant_id,pk,True)
             values=form.validated_data
             if values.get('revision')!=item.revision:raise AIError('dashboard_changed','仪表盘已更新，请刷新后重试。',409)
+            if 'tabs' in values:
+                remaining={t['id'] for t in values['tabs']}
+                # Deleting a tab preserves its charts in the main area.
+                item.cards.exclude(tab_id='').exclude(tab_id__in=remaining).update(tab_id='',revision=F('revision')+1)
+                item.tabs=values['tabs']
             item.name=values['name'];item.description=values['description'];item.revision+=1;item.save()
         return response(board_data(item))
 
@@ -99,6 +123,7 @@ class Presentation(StrictSerializer):
 
 
 class SaveInput(StrictSerializer):
+    tab_id=serializers.CharField(max_length=36,allow_blank=True,default='')
     question_id=serializers.IntegerField(min_value=1)
     request_id=serializers.UUIDField()
     title=serializers.CharField(max_length=120)
@@ -110,12 +135,13 @@ class CardsView(InsightView):
         form=SaveInput(data=request.data);form.is_valid(raise_exception=True);values=form.validated_data
         with transaction.atomic():
             board=board_for(request.user,self.tenant_id,pk,True)
+            valid_tab(board,values['tab_id'])
             question=DataQuestion.objects.select_related('conversation__source').filter(pk=values['question_id'],tenant_id=self.tenant_id,
                 conversation__owner_id=request.user.pk,conversation__tenant_id=self.tenant_id,status='succeeded').first()
             if question is None:raise AIError('query_result_missing','问数结果不存在或无权使用。',404)
             existing=board.cards.filter(request_id=values['request_id']).first()
             if existing:
-                if existing.origin_question_id!=question.pk or existing.title!=values['title'] or existing.presentation!=values['presentation']:
+                if existing.origin_question_id!=question.pk or existing.title!=values['title'] or existing.presentation!=values['presentation'] or existing.tab_id!=values['tab_id']:
                     raise AIError('request_conflict','同一保存编号不能用于不同卡片。',409)
                 return response(card_data(existing,request.user,self.tenant_id))
             if board.cards.count()>=20:raise AIError('dashboard_capacity','每个仪表盘最多保存20张卡片。')
@@ -130,13 +156,14 @@ class CardsView(InsightView):
             position=(board.cards.aggregate(value=Max('position'))['value'] or 0)+1
             card=DataDashboardCard.objects.create(tenant_id=self.tenant_id,dashboard=board,source=source,
                 origin_question=question,request_id=values['request_id'],source_revision=source.revision,
-                title=values['title'],presentation=presentation,position=position,
+                title=values['title'],presentation=presentation,position=position,tab_id=values['tab_id'],
                 encrypted_sql=encrypt(statement),encrypted_result=encrypt(json.dumps(payload,ensure_ascii=False)),refreshed_at=question.updated_at)
             board.updated_at=timezone.now();board.save(update_fields=['updated_at'])
         return response(card_data(card,request.user,self.tenant_id),201)
 
 
 class CardInput(StrictSerializer):
+    tab_id=serializers.CharField(max_length=36,allow_blank=True,required=False)
     title=serializers.CharField(max_length=120)
     width=serializers.ChoiceField(choices=[6,12])
     revision=serializers.IntegerField(min_value=1)
@@ -146,8 +173,12 @@ class CardView(InsightView):
     def put(self,request,pk):
         form=CardInput(data=request.data);form.is_valid(raise_exception=True)
         item=card_for(request.user,self.tenant_id,pk);values=form.validated_data
-        changed=DataDashboardCard.objects.filter(pk=item.pk,revision=values['revision']).update(title=values['title'],width=values['width'],revision=item.revision+1)
-        if not changed:raise AIError('card_changed','卡片已更新，请刷新后重试。',409)
+        with transaction.atomic():
+            board=board_for(request.user,self.tenant_id,item.dashboard_id,True)
+            updates={'title':values['title'],'width':values['width'],'revision':values['revision']+1}
+            if 'tab_id' in values:updates['tab_id']=valid_tab(board,values['tab_id'])
+            changed=DataDashboardCard.objects.filter(pk=item.pk,revision=values['revision']).update(**updates)
+            if not changed:raise AIError('card_changed','卡片已更新，请刷新后重试。',409)
         item.refresh_from_db();return response(card_data(item,request.user,self.tenant_id))
 
     def delete(self,request,pk):

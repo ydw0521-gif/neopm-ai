@@ -473,3 +473,8 @@ Agent 新会话保存 model_binding 于加密会话文档；旧会话不补绑�
 专项验证：`python manage.py test ai.tests.test_dashboards ai.tests.test_insights --settings=ai.tests.settings --noinput`。
 
 问数结果支持折线图、柱状图、饼图和横向条形图，保存至仪表盘后保留图形类型及所选字段。饼图按正数计算占比并合并同名分类；含负数或没有正数时提示切换图形，空值及零值不参与占比。条形图支持负数及分类滚动查看。
+
+
+仪表盘支持从已有问数会话选择查询结果直接添加图表，以及使用 Tab 分组（每个仪表盘最多12个 Tab、共20张图表）。主区域和每个 Tab 均可放置多张图表；编辑卡片可调整半宽/整行及所在区域，排序在当前区域内生效。问数结果“保存到仪表盘”也可选择目标 Tab。Tab 名称和布局操作即时保存；删除 Tab 会把其中图表移回主区域，不删除查询。预览收起布局编辑操作。刷新全部仍更新所有区域的图表，不调用模型。
+
+此功能需前后端同时更新，并在启动新版后端前执行 `python manage.py migrate`（新增 `0018_dashboard_tabs`）。已有图表默认保留在主区域。前端验收：`FRONTEND_URL=http://127.0.0.1:5178 node scripts/insights-smoke.mjs`（需先构建并启动预览）。
