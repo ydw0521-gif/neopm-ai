@@ -6,3 +6,6 @@ __pycache__/
 *.sqlite3
 .idea/
 .vscode/
+
+# Local-only test suites and smoke checks.
+/local_tests/

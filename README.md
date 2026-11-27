@@ -1,5 +1,19 @@
 # neopm_ai · AI 服务后端
 
+## 本地测试目录
+
+测试代码、替身和测试配置统一保存在 `local_tests/`，已取消 Git 跟踪，并从 Docker 构建上下文排除。本地已有文件保留；新克隆仓库不包含这些文件，需要另行复制该目录才能运行测试。后续新增测试及冒烟脚本也放在该目录。
+
+```sh
+python manage.py test local_tests.accounts --settings=local_tests.settings.test_settings --noinput
+python manage.py test local_tests.ai --settings=local_tests.ai.settings --noinput
+python manage.py test local_tests.contracts --settings=local_tests.settings.contract_test_settings --noinput
+# 已安装 Docling SDK 的本地环境：
+HF_HUB_OFFLINE=1 python local_tests/smoke/docling_smoke.py
+```
+
+`local_tests/settings/` 保存独立账号、合同与隔离 PostgreSQL 测试配置；`local_tests/ai/settings.py` 保存旧模块替身配置。Jenkins 仅构建镜像，并使用隔离 SQLite 配置执行 Django 系统及迁移检查，不执行本地测试或 Docling 冒烟；部署日志不代表测试通过。
+
 独立 Django 服务，配套前端为同级项目 [neopm_ai_web](../neopm_ai_web/README.md)。生产部署使用同一台 Linux 服务器上的 Docker，支持 Jenkins 发布或 SSH 手动部署，前后端分别发布。
 
 想了解系统功能及其实现，先阅读 [业务逻辑与技术流程](docs/业务逻辑与技术流程.md)：涵盖账号权限、系统接入、Agent、合同与项目分析、自定义场景、知识库、企业微信、日志告警，以及数据存储、状态流转和技术实现。
@@ -385,7 +399,7 @@ AI_DOCLING_TIMEOUT=300
 
 `AI_KNOWLEDGE_PARSER=basic` 可恢复原解析路径；无需删除知识库。解析器、SDK 版本及 OCR 选项参与新版本指纹，旧已发布资料不会被自动重算。`WITH_DOCLING=false` 可构建不含 SDK 的镜像，此时 `.env` 必须使用 `basic`。本次无数据库迁移，未直接部署服务器。
 
-本地单独安装可使用 `python -m pip install -r requirements.docling.txt`；Linux CPU 环境可先安装 Dockerfile 中固定的 CPU Torch wheels，避免引入 CUDA 依赖。验证命令为 `HF_HUB_OFFLINE=1 python scripts/ci/docling_smoke.py`（Windows 用环境变量语法设置）。该脚本使用临时生成的 Word，不需要真实文档、数据库或模型权重；PDF/OCR 效果仍需用准备好模型的环境和真实样本验证。
+本地单独安装可使用 `python -m pip install -r requirements.docling.txt`；Linux CPU 环境可先安装 Dockerfile 中固定的 CPU Torch wheels，避免引入 CUDA 依赖。验证命令为 `HF_HUB_OFFLINE=1 python local_tests/smoke/docling_smoke.py`（Windows 用环境变量语法设置）。该脚本使用临时生成的 Word，不需要真实文档、数据库或模型权重；PDF/OCR 效果仍需用准备好模型的环境和真实样本验证。
 
 
 ## 2026-11-25 · 模型容灾阶段一（进行中）
@@ -456,7 +470,7 @@ Agent 新会话保存 model_binding 于加密会话文档；旧会话不补绑�
 
 ### 验证
 
-`python manage.py test ai.tests.test_insights --settings=ai.tests.settings --noinput` 验证查询安全、凭据、租户/归属、幂等、并发、元数据编辑、RAG调用、解读降级和历史失效。模型响应与业务查询由测试替身提供，不调用真实模型。真实 PostgreSQL 连接、表注释、聚合、只读会话、精确小数及截断另使用隔离临时实例验收。
+`python manage.py test local_tests.ai.test_insights --settings=local_tests.ai.settings --noinput` 验证查询安全、凭据、租户/归属、幂等、并发、元数据编辑、RAG调用、解读降级和历史失效。模型响应与业务查询由测试替身提供，不调用真实模型。真实 PostgreSQL 连接、表注释、聚合、只读会话、精确小数及截断另使用隔离临时实例验收。
 
 
 ### 个人仪表盘
@@ -470,7 +484,7 @@ Agent 新会话保存 model_binding 于加密会话文档；旧会话不补绑�
 - 数据源停用或修订后隐藏旧结果并阻止刷新，需重新问数后保存卡片；知识引用同样复核。刷新失败保留上次成功数据及更新时间，并提示失败；不会把旧模型解读作为新数据解读。
 - 刷新与智能问数共享数据源并发上限2。前端“刷新全部”逐卡请求，单次SQL仍限时10秒，最多200行、60列。首版未做定时刷新、统一筛选和拖拽布局。
 
-专项验证：`python manage.py test ai.tests.test_dashboards ai.tests.test_insights --settings=ai.tests.settings --noinput`。
+专项验证：`python manage.py test local_tests.ai.test_dashboards local_tests.ai.test_insights --settings=local_tests.ai.settings --noinput`。
 
 问数结果支持折线图、柱状图、饼图和横向条形图，保存至仪表盘后保留图形类型及所选字段。饼图按正数计算占比并合并同名分类；含负数或没有正数时提示切换图形，空值及零值不参与占比。条形图支持负数及分类滚动查看。
 

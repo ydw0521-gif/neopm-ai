@@ -7,3 +7,6 @@
 __pycache__
 *.pyc
 *.sqlite3
+
+# Local-only test suites and smoke checks.
+/local_tests/
