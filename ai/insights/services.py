@@ -150,7 +150,7 @@ def ask(user, tenant_id, conversation, question, request_id, configuration_id=No
                                 base_id=source.knowledge_base_id) if source.knowledge_base_id else []
         prompt = [{'role': 'system', 'content':
             '你是业务数据查询助手。根据授权的PostgreSQL表结构回答。只返回JSON对象：'
-            '{"sql":"单条只读SELECT查询","explanation":"查询口径与假设","chart":"table或bar或line"}。'
+            '{"sql":"单条只读SELECT查询","explanation":"查询口径与假设","chart":"table或bar或line或pie或horizontal"}。'
             '信息不足或口径不明确时返回{"clarification":"需要用户补充的问题"}，不要猜测。'
             '表名必须带Schema，列出所需字段，不使用SELECT *；只使用提供的表。'
             '不访问系统表，不使用自定义函数、递归CTE、锁或写入。'
@@ -175,7 +175,7 @@ def ask(user, tenant_id, conversation, question, request_id, configuration_id=No
             statement, touched = validate(answer.get('sql'), source)
             payload = database.execute(source, statement)
             payload.update(sql=statement, tables=touched, explanation=answer.get('explanation', '')[:3000],
-                           chart=answer.get('chart') if answer.get('chart') in ('bar', 'line') else 'table',
+                           chart=answer.get('chart') if answer.get('chart') in ('bar', 'line', 'pie', 'horizontal') else 'table',
                            sources=citations,
                            duration_ms=int((time.monotonic() - started) * 1000))
             # Result interpretation is separate from query generation: the model

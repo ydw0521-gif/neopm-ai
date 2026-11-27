@@ -93,7 +93,7 @@ class BoardView(InsightView):
 
 
 class Presentation(StrictSerializer):
-    kind=serializers.ChoiceField(choices=['line','bar','table'])
+    kind=serializers.ChoiceField(choices=['line','bar','pie','horizontal','table'])
     x=serializers.IntegerField(min_value=0,max_value=59)
     y=serializers.IntegerField(min_value=0,max_value=59)
 

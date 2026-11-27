@@ -471,3 +471,5 @@ Agent 新会话保存 model_binding 于加密会话文档；旧会话不补绑�
 - 刷新与智能问数共享数据源并发上限2。前端“刷新全部”逐卡请求，单次SQL仍限时10秒，最多200行、60列。首版未做定时刷新、统一筛选和拖拽布局。
 
 专项验证：`python manage.py test ai.tests.test_dashboards ai.tests.test_insights --settings=ai.tests.settings --noinput`。
+
+问数结果支持折线图、柱状图、饼图和横向条形图，保存至仪表盘后保留图形类型及所选字段。饼图按正数计算占比并合并同名分类；含负数或没有正数时提示切换图形，空值及零值不参与占比。条形图支持负数及分类滚动查看。
