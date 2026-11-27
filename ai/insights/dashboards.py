@@ -59,6 +59,8 @@ def board_data(item):
 class TabInput(StrictSerializer):
     id=serializers.UUIDField()
     name=serializers.CharField(max_length=60)
+    width=serializers.IntegerField(min_value=4,max_value=12,required=False)
+    height=serializers.IntegerField(min_value=320,max_value=1400,required=False)
 
 
 def valid_tab(board,tab_id):
@@ -74,7 +76,7 @@ class BoardInput(StrictSerializer):
         if len(value)>12:raise serializers.ValidationError('每个仪表盘最多添加12个 Tab。')
         ids=[str(t['id']) for t in value]
         if len(set(ids))!=len(ids):raise serializers.ValidationError('Tab 编号不能重复。')
-        return [{'id':str(t['id']),'name':t['name']} for t in value]
+        return [{**t,'id':str(t['id'])} for t in value]
 
     name=serializers.CharField(max_length=100)
     description=serializers.CharField(max_length=1000,allow_blank=True,default='')
@@ -107,7 +109,8 @@ class BoardView(InsightView):
                 remaining={t['id'] for t in values['tabs']}
                 # Deleting a tab preserves its charts in the main area.
                 item.cards.exclude(tab_id='').exclude(tab_id__in=remaining).update(tab_id='',revision=F('revision')+1)
-                item.tabs=values['tabs']
+                previous={t['id']:t for t in item.tabs}
+                item.tabs=[{**previous.get(t['id'],{}),**t} for t in values['tabs']]
             item.name=values['name'];item.description=values['description'];item.revision+=1;item.save()
         return response(board_data(item))
 
