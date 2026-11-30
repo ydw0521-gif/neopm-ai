@@ -200,3 +200,28 @@ class QuestionsView(InsightView):
         serializer=QuestionInput(data=request.data);serializer.is_valid(raise_exception=True)
         item=services.conversation_for(request.user,self.tenant_id,pk)
         return response(services.ask(request.user,self.tenant_id,item,**serializer.validated_data))
+
+
+class SQLInput(StrictSerializer):
+    sql=serializers.CharField(max_length=20000,trim_whitespace=True)
+
+
+class SQLView(InsightView):
+    """Manual queries use the same tenant scope, AST policy and read-only connection as AI queries."""
+    def get(self,request,pk):
+        source=services.source_for(self.tenant_id,pk,enabled=True)
+        return response({'schema':source.schema,'tables':[
+            {'name':t['name'],'description':t.get('description',''),'columns':t.get('columns',[])}
+            for t in source.metadata if t.get('enabled',True)]})
+
+    def post(self,request,pk):
+        import time
+        from .sql import validate
+        values=SQLInput(data=request.data);values.is_valid(raise_exception=True)
+        source=services.source_for(self.tenant_id,pk,enabled=True)
+        statement,tables=validate(values.validated_data['sql'],source)
+        started=time.monotonic()
+        payload=database.execute(source,statement)
+        payload.update(sql=statement,tables=tables,chart='table',title='SQL 查询结果',
+            duration_ms=round((time.monotonic()-started)*1000))
+        return response(payload)

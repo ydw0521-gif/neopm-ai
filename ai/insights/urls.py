@@ -13,6 +13,7 @@ urlpatterns=[
     path('sources/probe/',views.ProbeView.as_view()),
     path('sources/',views.SourcesView.as_view()),
     path('sources/<int:pk>/',views.SourceView.as_view()),
+    path('sources/<int:pk>/sql/',views.SQLView.as_view()),
     path('sources/<int:pk>/sync/',views.SyncView.as_view()),
     path('sources/<int:pk>/metadata/',views.MetadataView.as_view()),
     path('conversations/',views.ConversationsView.as_view()),
