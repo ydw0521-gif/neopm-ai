@@ -21,6 +21,7 @@ def profile(request):
     request._request.ops_tenant_id = tenant_id
     update_context(tenant_id=tenant_id, actor_id=request.user.pk)
     return Response({'id': request.user.pk, 'username': request.user.username,
+                     'must_change_password': request.user.must_change_password,
                      'tenant_id': tenant_id, 'tenant_name': tenant.name if tenant else str(tenant_id),
                      'can_manage': can_manage(request.user),
                      'can_manage_channels': request.user.is_superuser or request.user.has_perm('accounts.manage_integrations'),

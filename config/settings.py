@@ -38,7 +38,8 @@ MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware', 'accounts.api_guard.APIGuard',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware', 'django.middleware.csrf.CsrfViewMiddleware',
-    'django.contrib.auth.middleware.AuthenticationMiddleware', 'ops.middleware.RequestLogMiddleware',
+    'django.contrib.auth.middleware.AuthenticationMiddleware', 'accounts.password_middleware.PasswordChangeGuard',
+    'ops.middleware.RequestLogMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware', 'ai.middleware.RequestBoundary',
 ]
@@ -68,7 +69,7 @@ elif database_engine == 'sqlite':
         'OPTIONS': {'timeout': 30}}}
 else:
     raise ImproperlyConfigured('DB_ENGINE 仅支持 postgresql 或显式测试用 sqlite。')
-REST_FRAMEWORK = {'DEFAULT_AUTHENTICATION_CLASSES': ['rest_framework_simplejwt.authentication.JWTAuthentication'],
+REST_FRAMEWORK = {'DEFAULT_AUTHENTICATION_CLASSES': ['accounts.authentication.JWTAuthentication'],
                   'DEFAULT_PERMISSION_CLASSES': ['rest_framework.permissions.IsAuthenticated']}
 SIMPLE_JWT = {'ACCESS_TOKEN_LIFETIME': timedelta(minutes=30), 'REFRESH_TOKEN_LIFETIME': timedelta(hours=8)}
 CELERY_BROKER_URL = option('CELERY_BROKER_URL', 'redis://127.0.0.1:6379/0')

@@ -1917,9 +1917,9 @@ samples · scripts · docs 非运行时单元，未在本图展开
 
 ## 2026-10-20 · README 与当前后端部署约定校正
 
-当前功能与部署操作统一从 [项目 README](../README.md) 进入，README 按现有 Compose、Jenkinsfile、部署脚本及账号初始化命令维护。前后端在同一服务器使用独立 Compose 项目；先发布后端，再创建首次账号并发布前端，外层 HTTPS 代理访问前端回环端口。原文中的本地环境、早期验证状态和模拟业务配置属于历史记录，不代表新安装自带这些数据。
+当前功能与部署操作统一从 [项目 README](../README.md) 进入，README 按现有 Compose、Jenkinsfile、部署脚本及账号初始化命令维护。前后端在同一服务器使用独立 Compose 项目；先发布后端完成账号初始化，再发布前端，外层 HTTPS 代理访问前端回环端口。原文中的本地环境、早期验证状态和模拟业务配置属于历史记录，不代表新安装自带这些数据。
 
-生产默认 PostgreSQL + pgvector 和 Redis；Compose 注入服务器 `.env`，Django 不自行加载该文件。`AI_ENABLED=false` 时仍可部署日志能力；模型功能需显式启用并配置服务。首次账号由 `bootstrap_admin` 交互创建，不生成默认密码或凭证文件。独立前端使用 `neopm-ai_default` 网络，后端发布脚本不会启动根 Compose 中的联合前端服务。同机系统日志通过 Docker 来源读取 stdout/stderr，日志系统自身挂载 socket，被查询系统不必修改 Compose。
+生产默认 PostgreSQL + pgvector 和 Redis；Compose 注入服务器 `.env`，Django 不自行加载该文件。`AI_ENABLED=false` 时仍可部署日志能力；模型功能需显式启用并配置服务。首次部署的迁移服务在空用户库中通过 `initialize_admin` 创建 `opsadmin / 123456`，首次登录必须修改密码；改密前限制业务接口，改密后初始令牌失效。已有用户时跳过初始化，后续发布不重置密码。额外管理员仍可由 `bootstrap_admin` 交互创建。独立前端使用 `neopm-ai_default` 网络，后端发布脚本不会启动根 Compose 中的联合前端服务。同机系统日志通过 Docker 来源读取 stdout/stderr，日志系统自身挂载 socket，被查询系统不必修改 Compose。
 
 
 ## 2026-10-20 · 无 Jenkins 手动 Docker 部署

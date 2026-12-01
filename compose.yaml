@@ -50,7 +50,7 @@ services:
     logging: *rotation
   migrate:
     <<: *runtime
-    command: ["python", "manage.py", "migrate", "--noinput"]
+    command: ["sh", "-c", "python manage.py migrate --noinput && python manage.py initialize_admin"]
     environment:
       <<: *environment
       OPS_SERVICE_NAME: ai-migrate

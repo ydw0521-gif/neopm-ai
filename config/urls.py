@@ -1,6 +1,6 @@
 from django.contrib import admin
 from django.urls import include, path
-from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
+from accounts.auth_views import LoginView, RefreshView, change_password
 from .views import health, profile
 
 from accounts import integration_views as integration
@@ -15,9 +15,10 @@ urlpatterns = [
     path('api/integration/clients/<uuid:client_id>/rotate/', integration.RotateView.as_view()),
     path('health/', health),
     path('admin/', admin.site.urls),
-    path('api/auth/token/', TokenObtainPairView.as_view()),
-    path('api/auth/token/refresh/', TokenRefreshView.as_view()),
+    path('api/auth/token/', LoginView.as_view()),
+    path('api/auth/token/refresh/', RefreshView.as_view()),
     path('api/auth/me/', profile),
+    path('api/auth/password/', change_password),
     path('api/ai/', include('ai.urls')),
     path('api/ops/', include('ops.urls')),
 ]

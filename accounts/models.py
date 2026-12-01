@@ -18,6 +18,7 @@ class User(AbstractUser):
     tenant = models.ForeignKey(Tenant, null=True, blank=True, on_delete=models.PROTECT)
     is_locked = models.BooleanField(default=False)
     is_integration_identity = models.BooleanField(default=False, editable=False)
+    must_change_password = models.BooleanField(default=False, editable=False)
 
 
 class IntegrationClient(models.Model):

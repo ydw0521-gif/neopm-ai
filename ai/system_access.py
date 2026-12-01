@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from django.apps import apps
 from django.db import transaction
 from rest_framework.exceptions import AuthenticationFailed, Throttled
-from rest_framework_simplejwt.authentication import JWTAuthentication
+from accounts.authentication import JWTAuthentication
 from rest_framework_simplejwt.exceptions import TokenError
 
 

@@ -20,6 +20,22 @@ HF_HUB_OFFLINE=1 python local_tests/smoke/docling_smoke.py
 
 部署方式：[手动 Docker 部署（无需 Jenkins）](#manual-deploy) · [Jenkins 部署](#jenkins-deploy)
 
+## AI 数据库合并迁移
+
+`ai/migrations/0001_consolidated.py` 合并了原 `0001` 至 `0018`，包含当前有效模型及 pgvector 初始化，不再创建随后删除的 `ContractDraft` 和 `Simulation*` 表。
+
+原 18 个迁移文件已删除，正式目录只保留合并迁移及 `__init__.py`。合并文件保留 `replaces` 声明，以识别现有数据库中的旧迁移记录；不要删除这些数据库记录。
+
+新库自动执行合并迁移；已完成 `0018` 的旧库不会重复建表。部署继续执行 `python manage.py migrate --noinput`，无需清空数据库或使用 `--fake`。只完成部分旧迁移的其他环境，必须先使用旧版本升级到 `0018`，再部署本版本。
+
+本地迁移验证脚本为 `local_tests/verify_consolidated_migration.py`，使用临时 SQLite 数据库验证空库初始化及全部旧迁移已完成的数据库升级；不覆盖 PostgreSQL 的 pgvector 实际安装。
+
+## Accounts 数据库合并迁移
+
+`accounts/migrations/0001_consolidated.py` 合并原 `0001` 至 `0006`，涵盖用户、租户、接入身份、聊天渠道及投递记录，保留 Django 认证依赖、索引和约束。原 6 个文件已删除；新增 `0002_require_password_change.py` 用于为已有数据库增加首次改密状态。合并文件通过 `replaces` 识别旧库迁移记录，不要清除这些记录。
+
+新库和已完成原 `0006` 的旧库均执行正常的 `python manage.py migrate --noinput`。仅完成部分旧迁移的环境，需要先用旧版本升级至 `0006`。本地验证脚本位于 `local_tests/verify_accounts_migration.py`，测试代码和数据库样本均不纳入 Git。
+
 ## 当前功能与边界
 
 - AI 业务助手：对话、上传合同、合同信息提取与结果查询。
@@ -175,18 +191,11 @@ Compose 默认使用容器内 `postgres:5432` 和 `redis:6379`，保留示例中
 
 根 `compose.yaml` 还保留联合部署的 `frontend` 服务，但这里的独立发布流程不会启动它。若旧部署已启动该服务，先停止旧前端释放 18081，再使用前端独立流水线；不要用两套 Compose 同时管理前端，也不要执行 `down -v` 删除数据卷。
 
-## 3. 首次创建账号
+## 3. 首次登录账号
 
-后端首次发布成功后，在服务器执行：
+首次部署时，迁移服务会在空用户库中自动创建「运维租户」及超级管理员：用户名 `opsadmin`，初始密码 `123456`。首次登录必须修改密码；修改前仅能查看当前账号及提交改密，不能访问业务、配置和运维接口。新密码遵循现有密码校验规则；修改成功后旧访问及刷新令牌失效。
 
-```sh
-cd /opt/apps/neopm_ai
-docker compose -p neopm-ai --env-file .env --env-file .release.env \
-  -f compose.yaml -f deploy/compose.docker-logs.yml \
-  exec backend python manage.py bootstrap_admin --tenant '运维租户' --username opsadmin
-```
-
-按提示输入两次密码。没有默认密码，也不会自动生成账号凭证文件；账号已存在时命令拒绝覆盖。已有账号可跳过这一步。超级管理员可管理模型、知识库及日志；为其他已有账号授予统一运维权限，可使用相同 Compose 命令前缀执行 `python manage.py grant_ops 用户名`。
+已有任意用户时，初始化会跳过，不覆盖账号、密码或权限。后续发布不会重置管理员。需要手动补做空库初始化时，在后端容器执行 `python manage.py initialize_admin`；需要额外创建管理员时仍可使用交互式 `bootstrap_admin`。
 
 ## 4. 发布前端与配置访问入口
 
@@ -255,16 +264,9 @@ docker build -t "neopm-ai:$release_tag" . && \
 
 成功后，部署目录会有 `compose.yaml`、`deploy/compose.docker-logs.yml`、`.release.env`、`backups/` 和 `releases/`；其中 `.release.env` 由脚本生成，不需要手动创建。失败时先查看终端报错和后端容器日志，成功后再进行下面步骤。
 
-### 3. 创建首次登录账号
+### 3. 首次登录账号
 
-```sh
-cd /opt/apps/neopm_ai
-docker compose -p neopm-ai --env-file .env --env-file .release.env \
-  -f compose.yaml -f deploy/compose.docker-logs.yml \
-  exec backend python manage.py bootstrap_admin --tenant '运维租户' --username opsadmin
-```
-
-按提示输入密码；已有账号跳过。该命令不覆盖已有账号，也没有默认密码。
+部署脚本已通过迁移服务自动初始化空用户库。使用 `opsadmin / 123456` 登录前端，按页面要求修改密码后进入系统。已有用户库跳过初始化，继续使用原账号和密码。
 
 ### 4. 部署前端并访问
 

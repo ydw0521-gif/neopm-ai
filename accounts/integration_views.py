@@ -14,7 +14,7 @@ from rest_framework.parsers import FormParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from rest_framework_simplejwt.authentication import JWTAuthentication
+from accounts.authentication import JWTAuthentication
 from ai.identity import tenant_for
 from ops.events import emit
 from .models import ChatChannel, IntegrationClient
