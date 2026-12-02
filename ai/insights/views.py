@@ -117,10 +117,30 @@ class SourceView(InsightView):
         return response()
 
 
+class TableCatalogView(InsightView):
+    def get(self,request,pk):
+        self.admin();item=services.source_for(self.tenant_id,pk)
+        return response({'revision':item.revision,'tables':database.table_catalog(item)})
+
+
+class SyncInput(StrictSerializer):
+    revision=serializers.IntegerField(min_value=1,required=False)
+    tables=serializers.ListField(child=serializers.CharField(max_length=128,trim_whitespace=False),
+        allow_empty=False,required=False)
+
+    def validate_tables(self,value):
+        if len(set(value))!=len(value):raise serializers.ValidationError('不能重复选择表。')
+        return value
+
+
 class SyncView(InsightView):
     def post(self,request,pk):
         self.admin();item=services.source_for(self.tenant_id,pk)
-        tables=database.metadata(item)
+        serializer=SyncInput(data=request.data);serializer.is_valid(raise_exception=True)
+        values=serializer.validated_data
+        if values.get('revision',item.revision)!=item.revision:
+            raise AIError('source_changed','配置已更新，请重新打开表列表。',409)
+        tables=database.metadata(item,values['tables']) if 'tables' in values else database.metadata(item)
         updated=DataSource.objects.filter(pk=item.pk,tenant_id=self.tenant_id,revision=item.revision).update(
             metadata=tables,synced_at=timezone.now(),revision=item.revision+1)
         if not updated:raise AIError('source_changed','同步期间配置已更新，请重试。',409)

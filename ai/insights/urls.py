@@ -15,6 +15,7 @@ urlpatterns=[
     path('sources/<int:pk>/',views.SourceView.as_view()),
     path('sources/<int:pk>/sql/',views.SQLView.as_view()),
     path('sources/<int:pk>/sync/',views.SyncView.as_view()),
+    path('sources/<int:pk>/tables/',views.TableCatalogView.as_view()),
     path('sources/<int:pk>/metadata/',views.MetadataView.as_view()),
     path('conversations/',views.ConversationsView.as_view()),
     path('conversations/<uuid:pk>/',views.ConversationView.as_view()),
