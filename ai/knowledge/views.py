@@ -12,6 +12,7 @@ from ai.serializers import ConfigurationSerializer
 from ai.views import AIView, response
 from . import index, services
 from .configuration import normalize_config
+from . import access
 from .models import EmbeddingConfiguration, KnowledgeBase, KnowledgeDocument, KnowledgeVersion
 
 
@@ -36,6 +37,8 @@ class BaseInput(RetrievalInput, Strict):
     is_enabled = serializers.BooleanField(required=False)
     embedding_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     chunking_config = serializers.JSONField(required=False)
+    access_mode = serializers.ChoiceField(choices=['all', 'restricted'], required=False)
+    allowed_role_ids = serializers.ListField(child=serializers.CharField(max_length=128), max_length=2000, required=False)
 
     def validate_chunking_config(self, value):
         return normalize_config(value)
@@ -57,6 +60,8 @@ class DocumentInput(Strict):
     title = serializers.CharField(max_length=200)
     text = serializers.CharField(max_length=100000, required=False)
     file = serializers.FileField(required=False)
+    access_mode = serializers.ChoiceField(choices=['inherit', 'restricted'], required=False)
+    allowed_role_ids = serializers.ListField(child=serializers.CharField(max_length=128), max_length=2000, required=False)
 
     def validate(self, attrs):
         if ('text' in attrs) == ('file' in attrs):
@@ -69,7 +74,9 @@ class PublishInput(Strict):
 
 
 class ToggleInput(Strict):
-    is_enabled = serializers.BooleanField()
+    is_enabled = serializers.BooleanField(required=False)
+    access_mode = serializers.ChoiceField(choices=['inherit', 'restricted'], required=False)
+    allowed_role_ids = serializers.ListField(child=serializers.CharField(max_length=128), max_length=2000, required=False)
 
 
 class SearchInput(RetrievalInput, Strict):
@@ -102,13 +109,15 @@ def checked(serializer, data, **kwargs):
     return item.validated_data
 
 
-def base_data(base):
+def base_data(base, user):
+    documents = access.allowed_documents(user, base.tenant_id, base.documents.filter(is_deleted=False))
     return {'id': str(base.pk), 'name': base.name, 'description': base.description,
+        **access.policy_data(base),
         'is_enabled': base.is_enabled, 'embedding_id': base.embedding_id,
         'chunking_config': normalize_config(base.chunking_config),
         **{key: getattr(base, key) for key in index.RETRIEVAL_FIELDS},
-        'document_count': base.documents.filter(is_deleted=False).count(),
-        'published_count': base.documents.filter(is_deleted=False, is_enabled=True, published_version__isnull=False).count()}
+        'document_count': documents.count(),
+        'published_count': documents.filter(is_enabled=True, published_version__isnull=False).count()}
 
 
 def embedding_data(item):
@@ -154,7 +163,14 @@ class OptionsView(AIView):
     def get(self, request):
         services.authorize(request.user, self.tenant_id)
         return response({'can_manage': request.user.is_superuser or request.user.has_perm('ai.manage_knowledge'),
-            'notice': '知识资料仅在所属租户内共享；聊天附件不会自动入库。'})
+            'identity_source': access.source_key(self.tenant_id),
+            'notice': '知识资料按业务租户和文档授权检索；聊天附件不会自动入库。'})
+
+
+class RolesView(ManageView):
+    def get(self, request):
+        return response({'identity_source': access.source_key(self.tenant_id),
+                         'roles': access.role_catalog(self.tenant_id)})
 
 
 class EmbeddingsView(ManageView):
@@ -214,17 +230,21 @@ class EmbeddingTestView(ManageView):
 
 class BasesView(ManageView):
     def get(self, request):
-        return response([base_data(item) for item in KnowledgeBase.objects.filter(tenant_id=self.tenant_id).order_by('-created_at')])
+        rows = access.allowed_bases(request.user, self.tenant_id, KnowledgeBase.objects.filter(tenant_id=self.tenant_id))
+        return response([base_data(item, request.user) for item in rows.order_by('-created_at')])
 
     def post(self, request):
         values = checked(BaseInput, request.data)
         validate_embedding(values, self.tenant_id)
+        roles = access.validate_policy(KnowledgeBase(tenant_id=self.tenant_id), values, self.tenant_id)
+        values.pop('allowed_role_ids', None)
         try:
             with transaction.atomic():
                 item = KnowledgeBase.objects.create(tenant_id=self.tenant_id, owner_id=request.user.pk, **values)
+                access.save_policy(item, item.access_mode, roles)
         except IntegrityError:
             raise AIError('knowledge_conflict', '知识库名称已存在。', 409) from None
-        return response(base_data(item), 201)
+        return response(base_data(item, request.user), 201)
 
 
 def validate_embedding(values, tenant_id):
@@ -240,12 +260,15 @@ class BaseView(ManageView):
         try:
             with transaction.atomic():
                 base = KnowledgeBase.objects.select_for_update().get(pk=base.pk)
+                roles = access.validate_policy(base, values, self.tenant_id)
+                values.pop('allowed_role_ids', None)
                 for key, value in values.items():
                     setattr(base, key, value)
                 base.save()
+                access.save_policy(base, base.access_mode, roles)
         except IntegrityError:
             raise AIError('knowledge_conflict', '知识库名称已存在。', 409) from None
-        return response(base_data(base))
+        return response(base_data(base, request.user))
 
 
 class DocumentsView(ManageView):
@@ -255,7 +278,7 @@ class DocumentsView(ManageView):
             page = max(1, int(request.query_params.get('page', 1)))
         except ValueError:
             raise AIError('invalid_page', '页码无效。') from None
-        rows = base.documents.filter(is_deleted=False).order_by('-updated_at')
+        rows = access.allowed_documents(request.user, self.tenant_id, base.documents.filter(is_deleted=False)).order_by('-updated_at')
         query = request.query_params.get('q', '')[:200]
         if query:
             rows = rows.filter(title__icontains=query)
@@ -273,7 +296,8 @@ def upload(view, request, base_id, document_id=None):
         raise AIError('file_too_large', '文件超过10 MiB。')
     raw = file.read(10 * 1024 * 1024 + 1) if file is not None else values['text'].encode('utf-8')
     document, version, created = services.add_version(request.user, view.tenant_id, base_id,
-        values['title'], file.name if file is not None else 'document.txt', raw, document_id)
+        values['title'], file.name if file is not None else 'document.txt', raw, document_id,
+        policy={key: values[key] for key in ('access_mode', 'allowed_role_ids') if key in values})
     return response({'document': services.document_data(document), 'version': services.version_data(version), 'reused': not created}, 201 if created else 200)
 
 
@@ -283,12 +307,15 @@ class DocumentView(ManageView):
 
     def patch(self, request, document_id):
         values = checked(ToggleInput, request.data)
-        item = services.get_document(request.user, self.tenant_id, document_id)
+        item = services.get_document(request.user, self.tenant_id, document_id, read=False)
         with transaction.atomic():
             item = KnowledgeDocument.objects.select_for_update().get(pk=item.pk)
-            item.is_enabled = values['is_enabled']
-            item.save(update_fields=['is_enabled', 'updated_at'])
-        return response(services.document_data(item))
+            roles = access.validate_policy(item, values, self.tenant_id)
+            if 'is_enabled' in values:
+                item.is_enabled = values['is_enabled']
+                item.save(update_fields=['is_enabled', 'updated_at'])
+            access.save_policy(item, values.get('access_mode', item.access_mode), roles)
+        return response({'id': str(item.pk), 'is_enabled': item.is_enabled, **access.policy_data(item)})
 
     def delete(self, request, document_id):
         item = services.get_document(request.user, self.tenant_id, document_id)
@@ -314,6 +341,7 @@ class VersionView(ManageView):
         item = KnowledgeVersion.objects.filter(pk=version_id, tenant_id=self.tenant_id, document__is_deleted=False).first()
         if item is None:
             raise AIError('knowledge_unavailable', '版本不存在。', 404)
+        services.get_document(request.user, self.tenant_id, item.document_id)
         return response(services.version_data(item, body=True))
 
 

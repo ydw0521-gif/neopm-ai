@@ -45,7 +45,9 @@ class TokenView(APIView):
             # UUID 解析和错误头格式均返回统一认证错误，不回显提交值。
             client, secret = None, ''
         valid = check_password(secret, client.secret_hash if client else DUMMY_HASH)
-        if not valid or not client or not client.is_active or not client.tenant.is_active:
+        if (not valid or not client or not client.is_active or not client.tenant.is_active
+                or (client.identity_source_id and (not client.identity_source.is_active
+                    or client.identity_source.owner_tenant_id != client.tenant_id))):
             alert_once('token:' + request.META.get('REMOTE_ADDR', '') + ':' + (str(client.pk) if client else 'unknown'),
                        'security.client_auth.failed', client_id=str(client.pk) if client else None,
                        tenant_id=client.tenant_id if client else None)
@@ -71,9 +73,17 @@ class ClientInput(serializers.ModelSerializer):
 
     class Meta:
         model = IntegrationClient
-        fields = ('id', 'name', 'scopes', 'is_active', 'read_per_minute', 'write_per_minute',
+        fields = ('id', 'name', 'identity_source', 'scopes', 'is_active', 'read_per_minute', 'write_per_minute',
                   'burst_per_second', 'max_concurrency', 'max_pending', 'created_at')
         read_only_fields = ('id', 'created_at')
+
+    def validate_identity_source(self, value):
+        tenant_id = self.context['tenant_id']
+        if value and (value.owner_tenant_id != tenant_id or not value.is_active):
+            raise ValidationError('身份源不属于当前客户或已停用。')
+        if self.instance and value != self.instance.identity_source:
+            raise ValidationError('接入凭证的身份来源不可更换，请创建新凭证。')
+        return value
 
     def to_internal_value(self, data):
         if set(data) - set(self.fields) or set(data) & {'id', 'created_at'}:
@@ -96,7 +106,7 @@ class ManageClientsView(APIView):
         return Response(ClientInput(IntegrationClient.objects.filter(tenant_id=self.tenant_id), many=True).data)
 
     def post(self, request):
-        serializer = ClientInput(data=request.data)
+        serializer = ClientInput(data=request.data, context={'tenant_id': self.tenant_id})
         serializer.is_valid(raise_exception=True)
         with transaction.atomic():
             client = serializer.save(tenant_id=self.tenant_id, scopes=serializer.validated_data.get('scopes', DEFAULT_SCOPES.copy()))
@@ -128,7 +138,7 @@ class ClientView(ManageClientsView):
         with transaction.atomic():
             client = self.get_client(client_id, True)
             self.check_unmanaged(client)
-            serializer = ClientInput(client, data=request.data, partial=True)
+            serializer = ClientInput(client, data=request.data, partial=True, context={'tenant_id': self.tenant_id})
             serializer.is_valid(raise_exception=True)
             # 停用时推进版本：日后重新启用也不恢复旧令牌。
             if serializer.validated_data.get('is_active') is False and client.is_active:

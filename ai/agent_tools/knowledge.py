@@ -1,5 +1,6 @@
 """模型只能检索知识，不能管理或发布资料。"""
 from ai.knowledge import services
+from ai.errors import AIError
 
 
 class KnowledgeTools:
@@ -12,6 +13,8 @@ class KnowledgeTools:
         """查询系统操作手册、业务规则和常见问题。无命中时如实说明，不编造规则。"""
         hits = services.search(self.context.user, self.context.tenant_id, query)
         known = self.context.document.setdefault('knowledge_sources', [])
+        if len(set(known) | {hit['id'] for hit in hits}) > 48:
+            raise AIError('knowledge_context_full', '对话引用资料过多，请新建对话。', 409)
         for hit in hits:
             if hit['id'] not in known:
                 known.append(hit['id'])

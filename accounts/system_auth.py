@@ -48,16 +48,27 @@ def identity_for(user, lock=False):
     if not apps.is_installed('accounts') or not getattr(user, 'is_integration_identity', False):
         return None
     model = apps.get_model('accounts', 'ExternalIdentity')
-    identity = model.objects.select_related('client__tenant').filter(user_id=user.pk).first()
+    identity = model.objects.select_related('client__tenant', 'client__identity_source', 'tenant_binding__source',
+        'tenant_binding__tenant').filter(user_id=user.pk).first()
     if identity is None:
         raise PermissionDenied('外部用户映射不可用。')
     if lock:
         Client = apps.get_model('accounts', 'IntegrationClient')
-        identity.client = Client.objects.select_for_update(of=('self',)).select_related('tenant').get(pk=identity.client_id)
+        identity.client = Client.objects.select_for_update(of=('self',)).select_related('tenant', 'identity_source').get(pk=identity.client_id)
     client = identity.client
     if (not client.is_active or not client.tenant.is_active or not identity.is_active
-            or client.tenant_id != user.tenant_id or not user.is_active or user.is_locked
+            or not user.is_active or user.is_locked
             or user.is_superuser or user.is_staff):
+        raise PermissionDenied('接入系统或外部用户不可用。')
+    if client.identity_source_id:
+        binding = identity.tenant_binding
+        if (binding is None or binding.source_id != client.identity_source_id
+                or binding.tenant_id != user.tenant_id
+                or binding.source.owner_tenant_id != client.tenant_id):
+            raise PermissionDenied('外部身份数据空间不匹配。')
+        from .identity_sources import external_context
+        external_context(binding, identity.external_id)
+    elif identity.tenant_binding_id or client.tenant_id != user.tenant_id:
         raise PermissionDenied('接入系统或外部用户不可用。')
     return identity
 
@@ -110,12 +121,12 @@ def throttle_client(request, client):
 
 
 def authenticate_system(request, token):
-    from .models import IntegrationClient, ExternalIdentity, User
+    from .models import IntegrationClient, ExternalIdentity, User, IdentityTenantBinding
     try:
         if token.get('aud') != 'neopm-ai-integration':
             raise AuthenticationFailed('系统访问令牌受众无效。')
         key = uuid.UUID(str(token['client_id']))
-        client = IntegrationClient.objects.select_related('tenant').get(pk=key)
+        client = IntegrationClient.objects.select_related('tenant', 'identity_source').get(pk=key)
     except (ValueError, KeyError, IntegrationClient.DoesNotExist):
         raise AuthenticationFailed('系统访问令牌无效。') from None
     if not client.is_active or not client.tenant.is_active or token.get('credential_version') != client.credential_version:
@@ -123,22 +134,34 @@ def authenticate_system(request, token):
     # 先做系统限流，再查询/创建用户映射，不能靠不停换外部用户绕过限制。
     throttle_client(request, client)
     authorize_route(request, client)
-    if request.headers.get('Tenant-Id') not in (None, str(client.tenant_id)):
+    binding = None
+    target_tenant_id = client.tenant_id
+    if client.identity_source_id:
+        external_tenant = request.headers.get('X-External-Tenant-Id', '')
+        binding = IdentityTenantBinding.objects.select_related('source', 'tenant').filter(
+            source_id=client.identity_source_id, external_tenant_id=external_tenant, is_active=True).first()
+        if binding is None or client.identity_source.owner_tenant_id != client.tenant_id:
+            raise PermissionDenied('需要有效的外部业务租户。')
+        target_tenant_id = binding.tenant_id
+    if request.headers.get('Tenant-Id') not in (None, str(target_tenant_id)):
         raise PermissionDenied('接入系统不能切换租户。')
     external_id = request.headers.get('X-External-User-Id', '')
     if not external_id or len(external_id) > 128 or external_id.strip() != external_id or any(ord(c) < 32 for c in external_id):
         raise PermissionDenied('需要有效的 X-External-User-Id。')
+    if binding:
+        from .identity_sources import external_context
+        external_context(binding, external_id)
     with transaction.atomic():
         # 与停用/轮换及同一外部身份首次创建串行，防止并发创建孤立用户。
-        client = IntegrationClient.objects.select_for_update(of=('self',)).select_related('tenant').get(pk=client.pk)
+        client = IntegrationClient.objects.select_for_update(of=('self',)).select_related('tenant', 'identity_source').get(pk=client.pk)
         if not client.is_active or not client.tenant.is_active or token['credential_version'] != client.credential_version:
             raise AuthenticationFailed('系统凭证已停用或更新。')
         authorize_route(request, client)
-        identity = ExternalIdentity.objects.select_related('user').filter(client=client, external_id=external_id).first()
+        identity = ExternalIdentity.objects.select_related('user').filter(client=client, tenant_binding=binding, external_id=external_id).first()
         if identity is None:
-            user = User.objects.create(username='integration_' + uuid.uuid4().hex, tenant_id=client.tenant_id,
+            user = User.objects.create(username='integration_' + uuid.uuid4().hex, tenant_id=target_tenant_id,
                                        password=make_password(None), is_integration_identity=True)
-            identity = ExternalIdentity.objects.create(client=client, external_id=external_id, user=user)
+            identity = ExternalIdentity.objects.create(client=client, tenant_binding=binding, external_id=external_id, user=user)
     user = identity.user
     identity_for(user)
     request.integration_client = client

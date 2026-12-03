@@ -222,10 +222,15 @@ def run_agent(conversation, user, tenant_id, document, request_id):
             '引用资料中的事实，缺失字段不猜测。当前附件目录：' + json.dumps(attachments, ensure_ascii=False),
             '当前会话任务：' + json.dumps(document['tasks']),
         ])
-    from .knowledge.services import history_allowed
-    document['knowledge_sources'] = []
-    messages = [Message(role=item['role'], content=item['content']) for item in document['messages']
-                if not item.get('error') and history_allowed(user, tenant_id, item)]
+    from .knowledge.services import history_allowed, history_dependencies
+    allowed_history = [item for item in history_dependencies(document['messages'])
+                       if not item.get('error') and history_allowed(user, tenant_id, item)]
+    # 后续回答可能复述历史知识，必须传递来源依赖，撤权后才能一并隐藏。
+    inherited = list(dict.fromkeys(chunk_id for item in allowed_history for chunk_id in item.get('knowledge_sources', [])))
+    if len(inherited) > 48:
+        raise AIError('knowledge_context_full', '对话引用资料过多，请新建对话。', 409)
+    document['knowledge_sources'] = inherited
+    messages = [Message(role=item['role'], content=item['content']) for item in allowed_history]
     result = agent.run(messages)
     if model_errors:
         # Agno 可能把异常转成 RunOutput，不能把网关失败作为正常助手回复。
@@ -306,6 +311,7 @@ def reply(conversation, user, tenant_id, message, uploads, request_id):
                 failure, failure_error = 'agent_failed', error
                 answer = '助手本轮处理失败，已创建的任务仍保留，请刷新查看。'
             document['messages'].append({'id': str(uuid.uuid4()), 'role': 'assistant', 'content': answer, 'error': failure,
+                'knowledge_dependency_version': 1,
                 'knowledge_sources': list(document.pop('knowledge_sources', []))[:48]})
             document['requests'][str(request_id)]['status'] = 'finished'
             if not AgentConversation.objects.filter(pk=conversation.pk, run_id=request_id).update(
@@ -326,9 +332,9 @@ def reply(conversation, user, tenant_id, message, uploads, request_id):
 
 
 def present_messages(document, user, tenant_id):
-    from .knowledge.services import citation_sources, history_allowed
+    from .knowledge.services import citation_sources, history_allowed, history_dependencies
     result = []
-    for item in document['messages']:
+    for item in history_dependencies(document['messages']):
         visible = dict(item)
         ids = item.get('knowledge_sources', [])
         if ids:

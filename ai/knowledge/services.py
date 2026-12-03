@@ -23,6 +23,7 @@ from . import index
 from .chunking import split_segments
 from .configuration import normalize_config, config_fingerprint
 from .markdown import parse_markdown
+from . import access
 
 
 def authorize(user, tenant_id, manage=False):
@@ -43,14 +44,17 @@ def get_base(user, tenant_id, base_id, manage=True):
     base = KnowledgeBase.objects.filter(pk=base_id, tenant_id=tenant_id).first()
     if base is None:
         raise AIError('knowledge_unavailable', '知识库不存在或无权访问。', 404)
+    if not manage and not access.allowed_bases(user, tenant_id, KnowledgeBase.objects.filter(pk=base.pk)).exists():
+        raise AIError('knowledge_unavailable', '知识库不存在或无权访问。', 404)
     return base
 
 
-def get_document(user, tenant_id, document_id):
+def get_document(user, tenant_id, document_id, read=True):
     authorize(user, tenant_id, True)
     document = KnowledgeDocument.objects.select_related('base').filter(
         pk=document_id, tenant_id=tenant_id, base__tenant_id=tenant_id, is_deleted=False).first()
-    if document is None:
+    if document is None or (read and not access.allowed_documents(user, tenant_id,
+            KnowledgeDocument.objects.filter(pk=document.pk)).exists()):
         raise AIError('knowledge_unavailable', '文档不存在或无权访问。', 404)
     return document
 
@@ -74,6 +78,7 @@ def version_data(item, body=False):
 
 def document_data(document):
     return {'id': str(document.pk), 'base_id': str(document.base_id), 'title': document.title,
+        **access.policy_data(document),
         'is_enabled': document.is_enabled, 'published_version_id': str(document.published_version_id) if document.published_version_id else None,
         'versions': [version_data(item) for item in document.versions.order_by('-number')]}
 
@@ -89,7 +94,7 @@ def enqueue(version_id):
              version_id=str(version_id), error_code='queue_unavailable')
 
 
-def add_version(user, tenant_id, base_id, title, filename, raw, document_id=None):
+def add_version(user, tenant_id, base_id, title, filename, raw, document_id=None, policy=None):
     authorize(user, tenant_id, True)
     if not 0 < len(raw) <= 10 * 1024 * 1024:
         raise AIError('file_too_large', '文件不能为空或超过10 MiB。')
@@ -99,6 +104,11 @@ def add_version(user, tenant_id, base_id, title, filename, raw, document_id=None
     digest = hashlib.sha256(raw).hexdigest()
     with transaction.atomic():
         base = KnowledgeBase.objects.select_for_update().get(pk=get_base(user, tenant_id, base_id).pk)
+        policy = policy or {}
+        policy_roles = None
+        if policy:
+            target = KnowledgeDocument.objects.filter(pk=document_id, tenant_id=tenant_id, base=base).first() if document_id else None
+            policy_roles = access.validate_policy(target or KnowledgeDocument(tenant_id=tenant_id), policy, tenant_id)
         chunking = normalize_config(base.chunking_config)
         fingerprint = config_fingerprint(chunking)
         if document_id:
@@ -109,13 +119,18 @@ def add_version(user, tenant_id, base_id, title, filename, raw, document_id=None
         else:
             # 内容相同但规则不同沿用文档建立新版本，避免重复建文档或误复用旧切片。
             candidates = KnowledgeVersion.objects.filter(tenant_id=tenant_id, document__base=base,
-                document__is_deleted=False, digest=digest).select_related('document').order_by('-created_at')
+                document__is_deleted=False, digest=digest,
+                document_id__in=access.allowed_documents(user, tenant_id,
+                    KnowledgeDocument.objects.filter(tenant_id=tenant_id)).values('pk')
+                ).select_related('document').order_by('-created_at')
             reusable = candidates.filter(chunking_fingerprint=fingerprint).first()
-            if reusable:
+            if reusable and not policy:
                 return reusable.document, reusable, False
             previous = candidates.first()
-            document = previous.document if previous else KnowledgeDocument.objects.create(
+            document = previous.document if previous and not policy else KnowledgeDocument.objects.create(
                 tenant_id=tenant_id, base=base, title=title, owner_id=user.pk)
+        if policy:
+            access.save_policy(document, policy.get('access_mode', document.access_mode), policy_roles)
         previous = document.versions.filter(digest=digest, chunking_fingerprint=fingerprint).first()
         if previous:
             return document, previous, False
@@ -214,6 +229,7 @@ def retry(user, tenant_id, version_id):
             pk=version_id, tenant_id=tenant_id, document__is_deleted=False).first()
         if item is None:
             raise AIError('knowledge_unavailable', '版本不存在。', 404)
+        get_document(user, tenant_id, item.document_id)
         if item.status == 'ready' or item.status == 'running' and item.deadline_at and item.deadline_at > timezone.now():
             raise AIError('knowledge_busy', '版本已就绪或仍在处理中。', 409)
         if item.status == 'queued':
@@ -234,6 +250,7 @@ def publish(user, tenant_id, version_id, expected_version_id):
     item = KnowledgeVersion.objects.filter(pk=version_id, tenant_id=tenant_id, document__is_deleted=False).first()
     if item is None:
         raise AIError('knowledge_unavailable', '版本不存在。', 404)
+    get_document(user, tenant_id, item.document_id)
     with transaction.atomic():
         document = KnowledgeDocument.objects.select_for_update().select_related('base').get(pk=item.document_id)
         item = KnowledgeVersion.objects.select_for_update().get(pk=item.pk)
@@ -252,8 +269,10 @@ def publish(user, tenant_id, version_id, expected_version_id):
         return document
 
 
-def visible(tenant_id):
+def visible(tenant_id, user):
+    documents = access.allowed_documents(user, tenant_id, KnowledgeDocument.objects.filter(tenant_id=tenant_id))
     return KnowledgeChunk.objects.select_related('version__document__base').filter(
+        version__document_id__in=documents.values('pk'),
         tenant_id=tenant_id, version__tenant_id=tenant_id, version__document__tenant_id=tenant_id,
         version__document__base__tenant_id=tenant_id, version__status='ready',
         version__document__base__is_enabled=True, version__document__is_enabled=True,
@@ -262,7 +281,7 @@ def visible(tenant_id):
 
 def source(user, tenant_id, chunk_id):
     authorize(user, tenant_id)
-    row = visible(tenant_id).filter(pk=chunk_id).first()
+    row = visible(tenant_id, user).filter(pk=chunk_id).first()
     if row is None:
         raise AIError('knowledge_source_unavailable', '资料已停用、更新或无权查看。', 404)
     return {'id': str(row.pk), 'title': row.version.document.title, 'knowledge_base': row.version.document.base.name,
@@ -276,7 +295,7 @@ def search(user, tenant_id, query, base_id=None, retrieval=None):
     if not isinstance(query, str) or not 1 <= len(query.strip()) <= 1000:
         raise AIError('invalid_query', '检索问题需为1–1000个字符。')
     query = query.strip()
-    scoped = visible(tenant_id)
+    scoped = visible(tenant_id, user)
     if base_id:
         get_base(user, tenant_id, base_id, manage=False)
         scoped = scoped.filter(version__document__base_id=base_id)
@@ -336,3 +355,16 @@ def history_allowed(user, tenant_id, message):
         except AIError:
             return False
     return True
+
+
+def history_dependencies(messages):
+    """兼容旧会话：旧回答未声明完整依赖，保守继承前文来源。"""
+    result, inherited = [], []
+    for original in messages:
+        item = dict(original)
+        if item.get('role') == 'assistant':
+            own = item.get('knowledge_sources', [])
+            inherited = list(own) if item.get('knowledge_dependency_version') == 1 else list(dict.fromkeys([*inherited, *own]))
+            item['knowledge_sources'] = list(inherited)
+        result.append(item)
+    return result

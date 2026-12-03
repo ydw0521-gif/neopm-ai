@@ -26,6 +26,7 @@ class IntegrationClient(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=100)
     tenant = models.ForeignKey(Tenant, on_delete=models.PROTECT)
+    identity_source = models.ForeignKey('IdentitySource', null=True, blank=True, on_delete=models.PROTECT)
     secret_hash = models.CharField(max_length=256, editable=False)
     credential_version = models.PositiveIntegerField(default=0, editable=False)
     scopes = models.JSONField(default=list)
@@ -45,11 +46,47 @@ class ExternalIdentity(models.Model):
     """系统+外部用户映射到不可交互登录的独立账号，不按用户名合并。"""
     client = models.ForeignKey(IntegrationClient, on_delete=models.PROTECT)
     external_id = models.CharField(max_length=128)
+    tenant_binding = models.ForeignKey('IdentityTenantBinding', null=True, blank=True, on_delete=models.PROTECT)
     user = models.OneToOneField(User, on_delete=models.PROTECT, related_name='external_identity')
     is_active = models.BooleanField(default=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=['client', 'external_id'], name='accounts_external_identity')]
+        constraints = [
+            models.UniqueConstraint(fields=['client', 'external_id'], condition=models.Q(tenant_binding__isnull=True), name='accounts_external_legacy'),
+            models.UniqueConstraint(fields=['client', 'tenant_binding', 'external_id'], name='accounts_external_scoped'),
+        ]
+
+
+class IdentitySource(models.Model):
+    """客户接入配置；不复制外部租户、用户和角色定义。"""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner_tenant = models.ForeignKey(Tenant, on_delete=models.PROTECT)
+    name = models.CharField(max_length=100)
+    is_active = models.BooleanField(default=True)
+    encrypted_connection = models.TextField()
+    mapping = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class IdentityTenantBinding(models.Model):
+    source = models.ForeignKey(IdentitySource, on_delete=models.PROTECT, related_name='bindings')
+    external_tenant_id = models.CharField(max_length=128)
+    tenant = models.OneToOneField(Tenant, on_delete=models.PROTECT, related_name='identity_binding')
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['source', 'external_tenant_id'], name='accounts_source_tenant')]
+
+
+class LocalRole(models.Model):
+    """按数据空间隔离的本地业务角色，与平台管理权限分开。"""
+    tenant = models.ForeignKey(Tenant, on_delete=models.PROTECT)
+    name = models.CharField(max_length=100)
+    is_active = models.BooleanField(default=True)
+    members = models.ManyToManyField(User, blank=True, related_name='business_roles')
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['tenant', 'name'], name='accounts_local_role_name')]
 
 
 class ChatChannel(models.Model):

@@ -11,6 +11,7 @@ from ai.security import encrypt
 from ai.models import ModelConfiguration, KnowledgeBase
 from ai.services import default_configuration_id
 from ai.knowledge.services import get_base
+from ai.knowledge.access import allowed_bases
 from .models import DataSource,DataConversation
 from . import database,services
 
@@ -63,7 +64,8 @@ class OptionsView(InsightView):
         default=default_configuration_id(self.tenant_id)
         if default:models=models.filter(pk=default)
         return response({'models':list(models.values('id','name')),'default_model_id':default,
-            'knowledge_bases':list(KnowledgeBase.objects.filter(tenant_id=self.tenant_id,is_enabled=True).values('id','name'))})
+            'knowledge_bases':list(allowed_bases(
+                request.user,self.tenant_id,KnowledgeBase.objects.filter(tenant_id=self.tenant_id,is_enabled=True)).values('id','name'))})
 
 
 class ProbeView(InsightView):
