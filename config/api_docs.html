@@ -3,26 +3,29 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>接口参考 · NEOPM AI</title>
 <style>
-:root{color-scheme:light;--ink:#192f36;--muted:#53666d;--line:#d4dedf;--paper:#fafbf8;--accent:#096b65}*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif}header{padding:30px 6vw 24px;border-bottom:1px solid var(--line);background:#edf3ef}.brand{font:12px/1.5 Consolas,monospace;letter-spacing:.15em;color:var(--accent)}h1{font-size:34px;letter-spacing:-1px;margin:12px 0 8px}h2{font-size:22px}p{max-width:78ch}a{color:var(--accent)}.layout{display:grid;grid-template-columns:235px minmax(0,1fr);gap:38px;padding:28px 6vw}aside{position:sticky;top:20px;align-self:start}input{width:100%;padding:12px;border:1px solid #a8bbba;border-radius:4px;background:white;font:inherit}nav a{display:block;padding:8px 0;text-decoration:none}main{min-width:0;max-width:1040px}.notice{border-left:3px solid var(--accent);padding:8px 18px;background:#edf3ef;color:var(--muted)}details{border-top:1px solid var(--line);padding:16px 0}summary{cursor:pointer;display:flex;gap:14px;align-items:center;flex-wrap:wrap}summary:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:4px}.method{font:600 12px/1.5 Consolas,monospace;color:var(--accent);min-width:52px}.method.delete{color:#a54432}.method.post{color:#805800}code,pre{font-family:Consolas,"Courier New",monospace}code{overflow-wrap:anywhere;font-size:13px}summary .title{color:var(--muted);font-size:13px}pre{background:#eaf0ed;padding:16px;overflow:auto;max-height:540px;font-size:12px;border-radius:4px}button{border:1px solid var(--line);background:white;padding:7px 12px;border-radius:4px;cursor:pointer;font:inherit;color:var(--accent)}table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:10px;border-bottom:1px solid var(--line);vertical-align:top}td:last-child{overflow-wrap:anywhere}.scroll{overflow-x:auto}section{scroll-margin-top:20px;margin-bottom:36px}.subtle{color:var(--muted);font-size:13px}#status{padding:18px 0}footer{border-top:1px solid var(--line);padding:20px 6vw;color:var(--muted);font-size:12px}@media(max-width:760px){.layout{grid-template-columns:1fr;gap:16px;padding:20px}header{padding:24px 20px}aside{position:static}nav{display:flex;gap:18px;flex-wrap:wrap}h1{font-size:28px}summary{gap:8px}th,td{padding:8px}}
+:root{color-scheme:light;--ink:#192f36;--muted:#53666d;--line:#d4dedf;--paper:#fafbf8;--accent:#096b65}*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif}header{padding:30px 6vw 24px;border-bottom:1px solid var(--line);background:#edf3ef}.brand{font:12px/1.5 Consolas,monospace;letter-spacing:.15em;color:var(--accent)}h1{font-size:34px;letter-spacing:-1px;margin:12px 0 8px}h2{font-size:22px}p{max-width:78ch}a{color:var(--accent)}.layout{display:grid;grid-template-columns:235px minmax(0,1fr);gap:38px;padding:28px 6vw}aside{position:sticky;top:20px;align-self:start}input{width:100%;padding:12px;border:1px solid #a8bbba;border-radius:4px;background:white;font:inherit}nav a{display:block;padding:8px 0;text-decoration:none}main{min-width:0;max-width:1040px}.notice{border-left:3px solid var(--accent);padding:8px 18px;background:#edf3ef;color:var(--muted)}details{border-top:1px solid var(--line);padding:16px 0}summary{cursor:pointer;display:flex;gap:14px;align-items:center;flex-wrap:wrap}summary:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:4px}.method{font:600 12px/1.5 Consolas,monospace;color:var(--accent);min-width:52px}.method.delete{color:#a54432}.method.post{color:#805800}code,pre{font-family:Consolas,"Courier New",monospace}code{overflow-wrap:anywhere;font-size:13px}summary .title{color:var(--muted);font-size:13px}pre{background:#eaf0ed;padding:16px;overflow:auto;max-height:540px;font-size:12px;border-radius:4px}button{border:1px solid var(--line);background:white;padding:7px 12px;border-radius:4px;cursor:pointer;font:inherit;color:var(--accent)}table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:10px;border-bottom:1px solid var(--line);vertical-align:top}td:last-child{overflow-wrap:anywhere}.scroll{overflow-x:auto}section{scroll-margin-top:20px;margin-bottom:36px}.subtle{color:var(--muted);font-size:13px}#status{padding:18px 0}footer{border-top:1px solid var(--line);padding:20px 6vw;color:var(--muted);font-size:12px}@media(max-width:760px){.layout{grid-template-columns:1fr;gap:16px;padding:20px}header{padding:24px 20px}aside{position:static}nav{display:flex;gap:18px;flex-wrap:wrap}h1{font-size:28px}summary{gap:8px}th,td{padding:8px}}
 </style>
 <header><h1>业务系统接入参考</h1><a href="/api/schema/" download="neopm-ai.openapi.json">下载 OpenAPI JSON</a></header>
-<div class="layout"><aside><label for="search">搜索接口</label><input id="search" type="search" placeholder="任务、附件、会话…" autocomplete="off"><nav id="nav" aria-label="接口分组"></nav></aside><main>
-<div id="status" role="status">正在读取接口定义…</div><div id="endpoints"></div>
+<div class="layout"><aside><label for="search">搜索接口</label><input id="search" type="search" placeholder="任务、附件、会话…" autocomplete="off" disabled><nav id="nav" aria-label="接口分组"><!-- API_NAV --></nav></aside><main>
+<div id="status" role="status">共 <!-- API_COUNT --> 个接口操作</div><div id="endpoints"><!-- API_ENDPOINTS --></div>
 </main></div>
 <script>
-const element=(tag,text,className)=>{const node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(className)node.className=className;return node};
-let spec;const root=document.getElementById('endpoints'),status=document.getElementById('status');
-function resolve(value){return value&&value.$ref?spec.components[value.$ref.split('/')[2]][value.$ref.split('/')[3]]:value}
-function expanded(value,depth=0){if(depth>8)return value;if(Array.isArray(value))return value.map(v=>expanded(v,depth+1));if(value&&typeof value==='object'){if(value.$ref)return expanded(resolve(value),depth+1);return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,expanded(v,depth+1)]))}return value}
-function json(parent,title,value){parent.append(element('h3',title));parent.append(element('pre',JSON.stringify(expanded(value),null,2)))}
-function render(){const term=document.getElementById('search').value.trim().toLowerCase();root.replaceChildren();document.getElementById('nav').replaceChildren();let count=0;
-for(const [index,tag]of spec.tags.entries()){const section=element('section');section.id='group-'+index;section.append(element('h2',tag.name));let matches=0;
-for(const [path,methods]of Object.entries(spec.paths)){for(const [method,op]of Object.entries(methods)){if(!op.tags.includes(tag.name)||![path,op.summary,op.description,JSON.stringify(op.requestBody)].join(' ').toLowerCase().includes(term))continue;
-matches++;count++;const detail=element('details'),summary=element('summary');summary.append(element('span',method.toUpperCase(),'method '+method),element('code',path),element('span',op.summary,'title'));detail.append(summary,element('p',op.description));
-if(op.parameters.length){const scroll=element('div',undefined,'scroll'),table=element('table');const head=element('tr');for(const text of ['参数','位置 / 必填','类型','说明'])head.append(element('th',text));table.append(head);for(const p of op.parameters){const row=element('tr');for(const text of [p.name,p.in+' / '+(p.required?'是':'否'),p.schema.type||'',p.description||''])row.append(element('td',text));table.append(row)}scroll.append(table);detail.append(scroll)}
-if(op.requestBody)for(const[type,body]of Object.entries(op.requestBody.content)){json(detail,'请求 · '+type,body.schema);if(body.example)json(detail,'请求示例',body.example)}
-for(const[code,responseRef]of Object.entries(op.responses)){const response=resolve(responseRef),item=element('details');item.append(element('summary',code+' · '+response.description));if(response.content)for(const[type,body]of Object.entries(response.content))json(item,type,body.schema);detail.append(item)}section.append(detail)}}
-if(matches){root.append(section);const link=element('a',tag.name+' · '+matches);link.href='#'+section.id;document.getElementById('nav').append(link)}}status.textContent=count?'共 '+count+' 个接口操作':'没有匹配的接口';}
-document.getElementById('search').addEventListener('input',()=>{if(spec)render()});
-fetch('/api/schema/',{credentials:'omit',headers:{Accept:'application/json'}}).then(r=>{if(!r.ok)throw Error();return r.json()}).then(data=>{spec=data;render()}).catch(()=>{status.textContent='接口定义加载失败，请刷新页面或联系部署方。'});
+const search=document.getElementById('search');
+const groups=[...document.querySelectorAll('#endpoints > section')];
+const links=[...document.querySelectorAll('#nav a')];
+search.disabled=false;
+search.addEventListener('input',()=>{
+  const term=search.value.trim().toLowerCase();let count=0;
+  for(const group of groups){
+    let matches=0;
+    for(const operation of group.querySelectorAll(':scope > details')){
+      operation.hidden=!operation.dataset.search.includes(term);
+      if(!operation.hidden)matches++;
+    }
+    group.hidden=matches===0;count+=matches;
+    const link=links.find(item=>item.getAttribute('href')==='#'+group.id);
+    link.hidden=group.hidden;link.textContent=link.dataset.name+' · '+matches;
+  }
+  document.getElementById('status').textContent=count?'共 '+count+' 个接口操作':'没有匹配的接口';
+});
 </script></html>

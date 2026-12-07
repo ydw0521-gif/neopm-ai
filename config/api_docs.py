@@ -1,5 +1,7 @@
 """外部业务 API 的 OpenAPI 3 文档；字段来自生产序列化器，不访问业务库。"""
 from pathlib import Path
+from html import escape
+import json
 import re
 from django.http import HttpResponse, JsonResponse
 from django.views.decorators.http import require_GET
@@ -202,7 +204,69 @@ def schema_view(request):
 
 @require_GET
 def docs_view(request):
-    response = HttpResponse(Path(__file__).with_name('api_docs.html').read_text(encoding='utf-8'))
+    spec = schema_document()
+
+    def expand(value, depth=0):
+        if depth > 8:
+            return value
+        if isinstance(value, list):
+            return [expand(item, depth + 1) for item in value]
+        if isinstance(value, dict):
+            if '$ref' in value:
+                target = spec
+                for part in value['$ref'].split('/')[1:]:
+                    target = target[part]
+                return expand(target, depth + 1)
+            return {key: expand(item, depth + 1) for key, item in value.items()}
+        return value
+
+    def block(title, value):
+        return f'<h3>{escape(title)}</h3><pre>{escape(json.dumps(expand(value), ensure_ascii=False, indent=2))}</pre>'
+
+    groups, links, count = [], [], 0
+    for index, tag in enumerate(spec['tags']):
+        operations = []
+        for path, methods in spec['paths'].items():
+            for method, operation in methods.items():
+                if tag['name'] not in operation['tags']:
+                    continue
+                search = ' '.join([path, operation['summary'], operation.get('description', ''),
+                                   json.dumps(operation.get('requestBody', {}), ensure_ascii=False)]).lower()
+                parts = [f'<details data-search="{escape(search, quote=True)}"><summary>'
+                         f'<span class="method {escape(method)}">{escape(method.upper())}</span>'
+                         f'<code>{escape(path)}</code><span class="title">{escape(operation["summary"])}</span></summary>',
+                         f'<p>{escape(operation.get("description", ""))}</p>']
+                if operation.get('parameters'):
+                    parts.append('<div class="scroll"><table><thead><tr><th>参数</th><th>位置 / 必填</th><th>类型</th><th>说明</th></tr></thead><tbody>')
+                    for parameter in operation['parameters']:
+                        values = [parameter['name'], parameter['in'] + ' / ' + ('是' if parameter.get('required') else '否'),
+                                  parameter.get('schema', {}).get('type', ''), parameter.get('description', '')]
+                        parts.append('<tr>' + ''.join(f'<td>{escape(value)}</td>' for value in values) + '</tr>')
+                    parts.append('</tbody></table></div>')
+                for media_type, body in operation.get('requestBody', {}).get('content', {}).items():
+                    parts.append(block('请求 · ' + media_type, body['schema']))
+                    if 'example' in body:
+                        parts.append(block('请求示例', body['example']))
+                for code, response_ref in operation['responses'].items():
+                    response = response_ref
+                    if '$ref' in response:
+                        response = spec['components']['responses'][response['$ref'].split('/')[-1]]
+                    parts.append(f'<details><summary>{escape(code + " · " + response["description"])}</summary>')
+                    for media_type, body in response.get('content', {}).items():
+                        parts.append(block(media_type, body['schema']))
+                    parts.append('</details>')
+                parts.append('</details>')
+                operations.append(''.join(parts))
+        if operations:
+            group_id = f'group-{index}'
+            name = escape(tag['name'])
+            groups.append(f'<section id="{group_id}"><h2>{name}</h2>{"".join(operations)}</section>')
+            links.append(f'<a href="#{group_id}" data-name="{name}">{name} · {len(operations)}</a>')
+            count += len(operations)
+    html = Path(__file__).with_name('api_docs.html').read_text(encoding='utf-8')
+    html = html.replace('<!-- API_NAV -->', ''.join(links)).replace(
+        '<!-- API_ENDPOINTS -->', ''.join(groups)).replace('<!-- API_COUNT -->', str(count))
+    response = HttpResponse(html)
     response['Cache-Control'] = 'no-store'
     response['Content-Security-Policy'] = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"
     return response
