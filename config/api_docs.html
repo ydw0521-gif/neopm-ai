@@ -5,23 +5,10 @@
 <style>
 :root{color-scheme:light;--ink:#192f36;--muted:#53666d;--line:#d4dedf;--paper:#fafbf8;--accent:#096b65}*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif}header{padding:30px 6vw 24px;border-bottom:1px solid var(--line);background:#edf3ef}.brand{font:12px/1.5 Consolas,monospace;letter-spacing:.15em;color:var(--accent)}h1{font-size:34px;letter-spacing:-1px;margin:12px 0 8px}h2{font-size:22px}p{max-width:78ch}a{color:var(--accent)}.layout{display:grid;grid-template-columns:235px minmax(0,1fr);gap:38px;padding:28px 6vw}aside{position:sticky;top:20px;align-self:start}input{width:100%;padding:12px;border:1px solid #a8bbba;border-radius:4px;background:white;font:inherit}nav a{display:block;padding:8px 0;text-decoration:none}main{min-width:0;max-width:1040px}.notice{border-left:3px solid var(--accent);padding:8px 18px;background:#edf3ef;color:var(--muted)}details{border-top:1px solid var(--line);padding:16px 0}summary{cursor:pointer;display:flex;gap:14px;align-items:center;flex-wrap:wrap}summary:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:4px}.method{font:600 12px/1.5 Consolas,monospace;color:var(--accent);min-width:52px}.method.delete{color:#a54432}.method.post{color:#805800}code,pre{font-family:Consolas,"Courier New",monospace}code{overflow-wrap:anywhere;font-size:13px}summary .title{color:var(--muted);font-size:13px}pre{background:#eaf0ed;padding:16px;overflow:auto;max-height:540px;font-size:12px;border-radius:4px}button{border:1px solid var(--line);background:white;padding:7px 12px;border-radius:4px;cursor:pointer;font:inherit;color:var(--accent)}table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:10px;border-bottom:1px solid var(--line);vertical-align:top}td:last-child{overflow-wrap:anywhere}.scroll{overflow-x:auto}section{scroll-margin-top:20px;margin-bottom:36px}.subtle{color:var(--muted);font-size:13px}#status{padding:18px 0}footer{border-top:1px solid var(--line);padding:20px 6vw;color:var(--muted);font-size:12px}@media(max-width:760px){.layout{grid-template-columns:1fr;gap:16px;padding:20px}header{padding:24px 20px}aside{position:static}nav{display:flex;gap:18px;flex-wrap:wrap}h1{font-size:28px}summary{gap:8px}th,td{padding:8px}}
 </style>
-<header><div class="brand">NEOPM AI / DEVELOPER REFERENCE</div><h1>业务系统接入参考</h1><p>从一次认证，到一个完整分析任务。查看参数、响应和调用约定，使用 OpenAPI 文件接入你的开发工具。</p><a href="/api/schema/" download="neopm-ai.openapi.json">下载 OpenAPI JSON ↗</a></header>
+<header><h1>业务系统接入参考</h1><a href="/api/schema/" download="neopm-ai.openapi.json">下载 OpenAPI JSON</a></header>
 <div class="layout"><aside><label for="search">搜索接口</label><input id="search" type="search" placeholder="任务、附件、会话…" autocomplete="off"><nav id="nav" aria-label="接口分组"></nav></aside><main>
-<section><h2>先完成这三步</h2><p>① 使用部署方提供的客户端凭证获取系统令牌。② 携带令牌和真实外部用户标识提交任务，保存任务 ID。③ 按 ID 查询，直到任务进入终态。</p><div class="notice">真实密钥只保存在可信后端。此页面仅供阅读，不收集令牌，也不执行业务请求。普通接入无需填写 AI 内部租户 ID。</div>
-<pre>Authorization: Bearer &lt;系统令牌&gt;
-X-External-User-Id: &lt;原系统真实用户标识&gt;
-X-Request-ID: &lt;可选 UUID，用于追踪本次 HTTP 请求&gt;</pre>
-<p class="subtle">HTTP 202 表示受理。HTTP 200 查询成功时，仍需检查任务 status。共享附件默认支持 TXT、文字型 PDF、DOCX；单文件 10 MiB，最多 5 个，实际限制以部署配置为准。附件路径仅在配置目录内解析。</p></section>
 <div id="status" role="status">正在读取接口定义…</div><div id="endpoints"></div>
-<section id="errors"><h2>统一错误与追踪</h2><p>参数校验、认证、权限、限流和业务失败使用统一错误结构。令牌接口保留认证协议错误格式。响应头 X-Request-ID 返回本次追踪编号；无效或缺失的编号由服务端生成。</p><pre>{
-  "result": "0",
-  "code": "invalid_parameter",
-  "message": "请求参数不正确。",
-  "request_id": "7e04b068-4944-42c7-b684-738296ef8570",
-  "details": {"scenario": ["该字段是必填项。"]},
-  "data": null
-}</pre><p class="subtle">追踪编号、任务幂等键 idempotency_key、助手消息发送编号 request_id 分别用于追踪、防止重复建任务、防止重复执行消息。请求重试可换追踪编号，但应保留原幂等键。429 响应优先遵循 Retry-After 退避。</p></section>
-</main></div><footer>规范由服务端序列化器与显式业务接口契约生成。系统管理接口不在此公开业务契约中。</footer>
+</main></div>
 <script>
 const element=(tag,text,className)=>{const node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(className)node.className=className;return node};
 let spec;const root=document.getElementById('endpoints'),status=document.getElementById('status');
