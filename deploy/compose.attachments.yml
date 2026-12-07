@@ -1,0 +1,11 @@
+# 可选附件目录挂载：与根目录 compose.yaml 合并使用。
+# 在 .env 中配置 AI_ATTACHMENT_SOURCE 和 AI_ATTACHMENT_ROOT。
+services:
+  backend:
+    volumes:
+      - type: bind
+        source: ${AI_ATTACHMENT_SOURCE:?请配置宿主机附件目录}
+        target: /mnt/source-attachments
+        read_only: true
+        bind:
+          create_host_path: false

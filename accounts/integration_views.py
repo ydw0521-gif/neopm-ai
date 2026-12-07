@@ -25,6 +25,11 @@ DUMMY_HASH = make_password('invalid-integration-credential')
 
 
 class TokenView(APIView):
+    def get_exception_handler(self):
+        # 认证协议端点保留既有 error/detail 格式，不套业务错误信封。
+        from rest_framework.views import exception_handler
+        return exception_handler
+
     authentication_classes = ()
     permission_classes = (AllowAny,)
     parser_classes = (FormParser,)

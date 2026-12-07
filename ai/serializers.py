@@ -142,6 +142,8 @@ class TaskCreateSerializer(serializers.Serializer):
     source_id = serializers.IntegerField(min_value=1, required=False)
     text = serializers.CharField(required=False, allow_blank=True, max_length=30000)
     attachment_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False, max_length=5)
+    attachment_paths = serializers.ListField(child=serializers.CharField(max_length=1024, trim_whitespace=False),
+                                             required=False, max_length=5)
     date_from = serializers.DateField(required=False)
     date_to = serializers.DateField(required=False)
 

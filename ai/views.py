@@ -59,20 +59,18 @@ class AIView(APIView):
         return super().finalize_response(request, response, *args, **kwargs)
 
     def handle_exception(self, exc):
-        if isinstance(exc, AIError):
-            emit('api.rejected', level='WARNING', error_code=exc.code, http_status=exc.status)
-            result = Response({'result': '0', 'code': exc.code, 'message': exc.message,
-                             'client_msg': exc.message, 'data': None}, status=exc.status)
-            if exc.status == 429:
-                result['Retry-After'] = '5'
-            return result
-        try:
-            return super().handle_exception(exc)
-        except Exception as error:
-            emit('api.unhandled', level='ERROR', exc=error, error_code='internal_error')
-            # Django 调试页可能回显提交的密钥，未知异常也只返回固定提示。
-            return Response({'result': '0', 'code': 'internal_error', 'message': 'AI 服务异常，请联系管理员。',
-                             'data': None}, status=500)
+        # 保留 DRF 对认证失败的 401/403 选择及 WWW-Authenticate 响应头。
+        from config.api_errors import exception_handler
+        if hasattr(exc, 'auth_header') or isinstance(exc, AIError):
+            return exception_handler(exc, {'request': self.request, 'view': self})
+        from rest_framework.exceptions import NotAuthenticated, AuthenticationFailed
+        if isinstance(exc, (NotAuthenticated, AuthenticationFailed)):
+            auth_header = self.get_authenticate_header(self.request)
+            if auth_header:
+                exc.auth_header = auth_header
+            else:
+                exc.status_code = 403
+        return exception_handler(exc, {'request': self.request, 'view': self})
 
 
 class IndexView(AIView):

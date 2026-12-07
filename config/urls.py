@@ -2,12 +2,15 @@ from django.contrib import admin
 from django.urls import include, path
 from accounts.auth_views import LoginView, RefreshView, change_password
 from .views import health, profile
+from .api_docs import docs_view, schema_view
 
 from accounts import integration_views as integration
 from accounts.channel_views import ChatChannelsView, ChatChannelView
 from accounts import identity_views as identities
 
 urlpatterns = [
+    path('api/docs/', docs_view, name='api-docs'),
+    path('api/schema/', schema_view, name='api-schema'),
     path('api/integration/identity-sources/', identities.SourcesView.as_view()),
     path('api/integration/identity-sources/<uuid:source_id>/', identities.SourceView.as_view()),
     path('api/integration/identity-sources/<uuid:source_id>/bindings/', identities.BindingsView.as_view()),

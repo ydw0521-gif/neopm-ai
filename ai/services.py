@@ -64,10 +64,12 @@ def enqueue(task_id, countdown=0):
     from .tasks import execute_analysis
     task = AnalysisTask.objects.filter(pk=task_id).first()
     context = {'task_id': task_id, 'tenant_id': task.tenant_id if task else None, 'actor_id': task.owner_id if task else None}
+    request_id = (task.execution_state.get('source_request_id') if task else None) or CONTEXT.get().get('request_id') or str(uuid.uuid4())
+    context['request_id'] = request_id
     try:
         execute_analysis.apply_async(args=[str(task_id)], expires=3600, countdown=countdown,
                                      retry=False, ignore_result=True,
-                                     headers={'request_id': CONTEXT.get().get('request_id') or str(uuid.uuid4())})
+                                     headers={'request_id': request_id})
         emit('task.queued', **context)
     except Exception as error:
         emit('task.queue_failed', level='ERROR', exc=error, error_code='queue_unavailable', **context)
@@ -109,9 +111,10 @@ def create_task(user, tenant_id, data, uploads=(), previous=None):
     else:
         context = collect(user, tenant_id, data, uploads, definition)
     emit('input.completed', tenant_id=tenant_id, actor_id=user.pk, scenario=data['scenario'],
-         source_count=len(context['sources']), file_count=len(uploads), context_chars=len(json.dumps(context['sources'], ensure_ascii=False)),
+         source_count=len(context['sources']), file_count=len(uploads) + len(data.get('attachment_paths', [])), context_chars=len(json.dumps(context['sources'], ensure_ascii=False)),
          duration_ms=int((time.monotonic() - collection_started) * 1000))
     if not existing:
+        execution_state['source_request_id'] = CONTEXT.get().get('request_id') or str(uuid.uuid4())
         execution_state['request_options'] = {key: getattr(configuration, key) for key in ('max_output_tokens', 'json_mode', 'thinking_mode')}
     parameters = {key: str(data[key]) for key in ('date_from', 'date_to') if data.get(key)}
     payload = {'scenario': data['scenario'], 'configuration': configuration.pk,

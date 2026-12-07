@@ -1,5 +1,7 @@
 # neopm_ai · AI 服务后端
 
+本文迁移清单与部署检查说明核对日期：2026-12-04。历史迁移编号仅用于说明旧库升级关系，当前文件及执行方式以以下清单为准。
+
 ## 本地测试目录
 
 测试代码、替身和测试配置统一保存在 `local_tests/`，已取消 Git 跟踪，并从 Docker 构建上下文排除。本地已有文件保留；新克隆仓库不包含这些文件，需要另行复制该目录才能运行测试。后续新增测试及冒烟脚本也放在该目录。
@@ -22,19 +24,31 @@ HF_HUB_OFFLINE=1 python local_tests/smoke/docling_smoke.py
 
 ## AI 数据库合并迁移
 
-`ai/migrations/0001_consolidated.py` 合并了原 `0001` 至 `0018`，包含当前有效模型及 pgvector 初始化，不再创建随后删除的 `ContractDraft` 和 `Simulation*` 表。
+`ai/migrations/0001_consolidated.py` 合并了原 `0001` 至 `0018`，包含合并时有效的模型及 pgvector 初始化，不再创建随后删除的 `ContractDraft` 和 `Simulation*` 表。
 
-原 18 个迁移文件已删除，正式目录只保留合并迁移及 `__init__.py`。合并文件保留 `replaces` 声明，以识别现有数据库中的旧迁移记录；不要删除这些数据库记录。
+原 18 个迁移文件已删除；合并后新增 `0002_knowledgebase_access_mode_and_more.py`，用于知识库及文档的角色授权。合并文件保留 `replaces` 声明，以识别现有数据库中的旧迁移记录；不要删除这些数据库记录。
 
-新库自动执行合并迁移；已完成 `0018` 的旧库不会重复建表。部署继续执行 `python manage.py migrate --noinput`，无需清空数据库或使用 `--fake`。只完成部分旧迁移的其他环境，必须先使用旧版本升级到 `0018`，再部署本版本。
+新库自动执行合并迁移及后续增量迁移；已完成旧 `0018` 的数据库不会重复建表，仍会执行尚未应用的后续增量迁移。部署继续执行 `python manage.py migrate --noinput`，无需清空数据库或使用 `--fake`。只完成部分旧迁移的其他环境，必须先使用旧版本升级到 `0018`，再部署本版本。
 
 本地迁移验证脚本为 `local_tests/verify_consolidated_migration.py`，使用临时 SQLite 数据库验证空库初始化及全部旧迁移已完成的数据库升级；不覆盖 PostgreSQL 的 pgvector 实际安装。
 
 ## Accounts 数据库合并迁移
 
-`accounts/migrations/0001_consolidated.py` 合并原 `0001` 至 `0006`，涵盖用户、租户、接入身份、聊天渠道及投递记录，保留 Django 认证依赖、索引和约束。原 6 个文件已删除；新增 `0002_require_password_change.py` 用于为已有数据库增加首次改密状态。合并文件通过 `replaces` 识别旧库迁移记录，不要清除这些记录。
+`accounts/migrations/0001_consolidated.py` 合并原 `0001` 至 `0006`，涵盖用户、租户、接入身份、聊天渠道及投递记录，保留 Django 认证依赖、索引和约束。原 6 个文件已删除；合并后新增 `0002_require_password_change.py`（首次改密状态）和 `0003_identitysource_identitytenantbinding_localrole_and_more.py`（身份来源、租户绑定、本地角色及相关身份字段和约束）。合并文件通过 `replaces` 识别旧库迁移记录，不要清除这些记录。
 
 新库和已完成原 `0006` 的旧库均执行正常的 `python manage.py migrate --noinput`。仅完成部分旧迁移的环境，需要先用旧版本升级至 `0006`。本地验证脚本位于 `local_tests/verify_accounts_migration.py`，测试代码和数据库样本均不纳入 Git。
+
+### 当前迁移文件清单
+
+以下不含各目录的 `__init__.py`；合并并不意味着后续功能不再新增迁移文件。
+
+| 应用 | 当前迁移文件（按执行顺序） |
+| --- | --- |
+| `ai` | `0001_consolidated.py` → `0002_knowledgebase_access_mode_and_more.py` |
+| `accounts` | `0001_consolidated.py` → `0002_require_password_change.py` → `0003_identitysource_identitytenantbinding_localrole_and_more.py` |
+| `ops` | `0001_initial.py` → `0002_monitoring_alerts.py` → `0003_filelogsource.py` → `0004_dockerlogsource.py` → `0005_retire_file_log_source.py` |
+
+部署前备份数据库，再执行 `python manage.py migrate --noinput`；可用 `python manage.py showmigrations accounts ai ops` 查看实际应用状态，用 `python manage.py migrate --plan` 查看待执行计划。不要按历史功能章节中的旧编号单独执行迁移，也不要直接删除数据库的迁移记录。Django 自带应用另有自己的迁移文件，不在此清单中。
 
 ## 当前功能与边界
 
@@ -44,6 +58,9 @@ HF_HUB_OFFLINE=1 python local_tests/smoke/docling_smoke.py
 - 模型与场景管理：模型服务域名、加密 API Key、连接测试、租户默认模型和用量统计。
 - 独立账号、租户和 JWT 权限；运维账号可按授权切换租户。
 - 日志与告警：AI 自身运行日志、业务流程、同机 Docker 容器日志、告警规则及告警确认。
+- 文本模型主备切换、任务延迟重试、Redis 熔断及健康探测；Embedding 不参与文本模型容灾。
+- 智能问数与个人看板：只读 PostgreSQL 数据源、结构同步、查询结果、图表及页签布局。
+- 同机附件读取：通过 `attachment_paths` 从按租户配置的只读目录解析附件。
 
 身份来源与文档权限支持本地角色及外部 PostgreSQL 只读目录，详见 [身份来源与知识库授权](docs/身份来源与知识库授权.md)。外部模式复用系统接入凭证，由可信客户后端声明身份并在原目录复核，不提供浏览器单点登录。
 
@@ -55,11 +72,40 @@ HF_HUB_OFFLINE=1 python local_tests/smoke/docling_smoke.py
 
 业务后端使用现有任务接口，提交自定义场景标识、文本或附件及幂等键，无需提交模型 ID。例如提交 {"scenario":"inspection_summary","text":"本周完成现场巡检，发现两处隐患。","idempotency_key":"inspection-001"}，按返回的任务 ID 查询结果。结果中的 JSON 键对应场景字段名，资料缺失的字段返回 null。任务保存提交时的字段定义，后续编辑场景不会改变历史结果。
 
+同机附件可通过 `POST /api/ai/tasks/` 的 `attachment_paths` 参数读取，无需上传文件：
+
+```json
+{"scenario":"contract_autofill","idempotency_key":"contract-local-001","attachment_paths":["contracts/2026/example.pdf"]}
+```
+
+共享附件目录只需在 `.env` 配置两个路径，无需查询或填写租户 ID：
+
+```dotenv
+AI_ATTACHMENT_SOURCE=/data/attachments
+AI_ATTACHMENT_ROOT=/mnt/source-attachments
+```
+
+仓库提供可选挂载配置 `deploy/compose.attachments.yml`，把宿主机 `AI_ATTACHMENT_SOURCE` 只读挂载到 backend 的 `/mnt/source-attachments`。例如上述请求读取服务器上的 `/data/attachments/contracts/2026/example.pdf`。宿主机目录必须已存在且容器用户有读取权限。Docker 命名卷也可手动挂载到同样的容器路径。
+
+已有发布环境在部署目录执行 `docker compose -p neopm-ai --env-file .env --env-file .release.env -f compose.yaml -f deploy/compose.docker-logs.yml -f deploy/compose.attachments.yml up -d --no-build --no-deps backend`；新代码须先构建发布。当前发布脚本不会自动复制或加载附件覆盖文件，需要将文件放入部署目录，并在后续发布命令中持续包含它。根目录默认留空，不会自动扫描磁盘。
+
+共享目录模式下，所有有分析提交权限的调用者均可读取根目录内的附件，不提供逐租户或逐附件隔离。仅开放允许共享的目录，源目录由可信系统维护，分析服务只读。若需多租户目录隔离，可选设 `AI_ATTACHMENT_ROOTS='{"7":"/mnt/source-attachments/tenant7"}'`；非空映射优先于统一根目录，未登记租户拒绝读取，不会回退到共享目录。逐附件业务授权应使用 `attachment_ids` 并实现业务适配器。
+
+路径必须为使用 `/` 分隔的相对路径，不支持 URL、绝对路径、`..` 或符号链接。支持的类型及大小限制沿用上传附件；`attachment_paths`、上传文件和业务附件 ID 合计受文件数量上限约束。任务受理时由 backend 读取并解析文件、加密保存文字快照，worker 使用快照执行；本入口不要求 worker 挂载原附件目录。原文件后续变化不影响已受理任务，重试复用快照；重新读取请提交新幂等键。原系统负责源文件的存储和删除。
+
 - 管理员通过 GET/PUT /api/ai/default-model/ 查看或设置默认模型，PUT 提交 configuration_id。
 - 管理员通过 POST /api/ai/scenarios/ 新增场景，提交 scenario、name、instruction 和 output_fields。每个输出字段包含 key、label、type 和可选的 description。type 支持 string、number、boolean、string_list。
 - 管理员通过 PATCH /api/ai/scenarios/{code}/ 编辑字段或停用场景。调用方可以通过 GET /api/ai/scenarios/ 查询场景和输出定义。
 
 ## 业务系统通过 API 接入
+
+新版后端提供在线接口参考 `/api/docs/` 和可导入开发工具的 OpenAPI 3 JSON `/api/schema/`，覆盖 21 个外部业务接口操作。无需登录即可阅读规范；实际业务调用仍须认证及 scope 授权。页面资源随镜像部署，不依赖 CDN，也不保存真实密钥。页面仅展示文档，不在线执行请求。
+
+API 错误统一返回 `result/code/message/client_msg/data/request_id/details`；字段校验信息位于 `details`，原有 `detail` 在适用时保留兼容。系统令牌端点 `/api/integration/token/` 保留原认证协议响应。成功响应保持原结构。
+
+请求可携带有效 UUID 格式的 `X-Request-ID`，缺失或无效则服务端生成，响应头返回实际编号。错误正文同时返回该编号，日志和 Celery 任务携带关联；新建分析任务将来源编号保存到执行状态，维护重投仍沿用。它不代替 `idempotency_key` 或助手消息正文的 `request_id`。本次改动无需新增迁移或依赖，重新发布后端后生效。
+
+接入方开发人员请先阅读 [对外接口接入指南](docs/对外接口接入指南.md)：包含系统认证、场景查询、任务提交与轮询、附件路径和上传、幂等重试、助手对话、知识检索、错误处理及 curl 示例。
 
 管理员账号继续使用 `/api/auth/token/`。业务后端使用单独登记的 `client_id/client_secret`，通过 `/api/integration/token/` 换取 15 分钟系统令牌，再携带 `Authorization: Bearer <系统令牌>` 和 `X-External-User-Id` 调用分析、助手或知识检索接口；业务用户无需在 AI 服务注册或再次登录。系统令牌不能访问模型配置、运维或接入凭证管理接口。
 
@@ -406,7 +452,9 @@ AI_DOCLING_TIMEOUT=300
 本地单独安装可使用 `python -m pip install -r requirements.docling.txt`；Linux CPU 环境可先安装 Dockerfile 中固定的 CPU Torch wheels，避免引入 CUDA 依赖。验证命令为 `HF_HUB_OFFLINE=1 python local_tests/smoke/docling_smoke.py`（Windows 用环境变量语法设置）。该脚本使用临时生成的 Word，不需要真实文档、数据库或模型权重；PDF/OCR 效果仍需用准备好模型的环境和真实样本验证。
 
 
-## 2026-11-25 · 模型容灾阶段一（进行中）
+## 2026-11-25 · 模型容灾阶段一（历史记录）
+
+本节记录当时的阶段状态；后续已实现 V1 主备切换及 Redis 熔断与健康恢复，以下“尚未实现”不代表当前代码状态。
 
 已新增文本调用错误的发送阶段证据、独立安全切换白名单，以及 Retry-After 秒数/HTTP 日期解析。unknown=True 始终禁止重试或切换；网络错误只有 request_sent=False 才有安全切换资格，不扩大原 retryable 范围。AI_MAX_RETRY_WAIT 默认 30 秒，AI_AGENT_MAX_RETRY_WAIT 默认 5 秒，等待不得短于供应商要求。
 
@@ -415,7 +463,7 @@ AI_DOCLING_TIMEOUT=300
 
 ## 2026-11-25 · 模型容灾 V1 实施进度
 
-新增 0014_model_failover 单条迁移：DefaultAnalysisModel.fallback_configuration 使用 SET_NULL，主备不同检查约束；ModelConfiguration.capabilities；AnalysisTask.execution_state。没有增加依赖，没有恢复已停用的累计额度限制。
+模型容灾结构现已包含在 `ai/migrations/0001_consolidated.py` 中（原迁移 `0014_model_failover` 已合并删除）：DefaultAnalysisModel.fallback_configuration 使用 SET_NULL，主备不同检查约束；ModelConfiguration.capabilities；AnalysisTask.execution_state。没有增加依赖，没有恢复已停用的累计额度限制。
 
 默认模型接口新增可选 fallback_configuration_id，null 清除，省略保留；变更主模型导致主备相同且未显式传备用时清除绑定。新任务按实际 default/scenario/explicit/sole_available 来源固定备用；原 configuration/input_hash 不变。历史 execution_state={} 继续原执行路径。人工重试创建新任务时重新选择，保持旧语义。
 
@@ -431,7 +479,7 @@ Agent 新会话保存 model_binding 于加密会话文档；旧会话不补绑�
 
 模型日志不再输出完整输入、响应或供应商错误正文；任务/Agent/知识库 HTTP 交换屏蔽正文和查询参数。异常记录仍使用现有 safe_stack，只保留异常类型及文件/函数/行号，不记录异常消息或局部变量。业务持久化、工具事件与结果保持正常，不删除历史日志。
 
-当前尚未实现 V2 Redis 熔断和自动健康探测，健康参数及相关状态展示尚未生效。已有 ops 告警基础设施，本轮尚未新增熔断通知规则。V1 浏览器页面交互专项和完整并发边界覆盖仍待补充，不能将本记录视为最终全功能验收。
+V1 阶段当时尚未实现 V2 Redis 熔断和自动健康探测；后续实现见下一节。本阶段记录不代表最终全功能验收。
 
 
 ## 2026-11-26 · Redis 熔断与健康恢复
@@ -455,7 +503,7 @@ Agent 新会话保存 model_binding 于加密会话文档；旧会话不补绑�
 
 原生问数模块位于 `ai/insights/`，不依赖 SQLBot 服务或代码。首版支持 PostgreSQL 业务表。
 
-发布时按现有流程安装依赖、执行 `python manage.py migrate`，再发布前端；包含 `0015` 数据迁移和固定 SQL 解析依赖 `sqlglot==30.35.0`。未自动创建任何生产数据源，也未修改现有模型配置。
+发布时按现有流程安装依赖、执行 `python manage.py migrate --noinput`，再发布前端；问数相关数据库结构已纳入 `ai/migrations/0001_consolidated.py`（原 `0015`、`0016` 已合并删除），SQL 解析依赖固定为 `sqlglot==30.35.0`。未自动创建任何生产数据源，也未修改现有模型配置。
 
 1. AI 配置管理员进入「数据源配置」，填写从**后端容器**可达的数据库地址、数据库名及专用只读账号。`127.0.0.1` 指后端容器自身。服务器同机的数据库可使用共享 Docker 网络别名，不需要开放公网端口。
 2. 测试连接 / 获取 Schema，保存后点击“同步表结构”，搜索并勾选所需业务表，再同步所选表。单个数据源对应一个 Schema，不设固定的表数或字段总数上限；不收集业务数据样本或系统表、视图。重新同步只保留所选表，保留这些表已有的业务说明与启用状态。连接参数变更会清空原表结构，需要再次同步；规模较大时仍受数据库查询超时、请求大小和可用资源约束。
@@ -479,7 +527,7 @@ Agent 新会话保存 model_binding 于加密会话文档；旧会话不补绑�
 
 ### 个人仪表盘
 
-新增迁移 `0017`，部署时先更新后端并执行数据库迁移，再发布前端。
+个人看板数据库结构已纳入 `ai/migrations/0001_consolidated.py`（原 `0017` 已合并删除），部署时先更新后端并执行数据库迁移，再发布前端。
 
 - 在智能问数结果右上角点击“保存到仪表盘”，选择已有仪表盘或新建一个，填写卡片标题。保存当前SQL、图表类型、横轴和数值字段；仅已执行且仍有效的本人问数结果可保存。单个仪表盘最多20张卡片。
 - 侧栏“仪表盘”可新建、修改名称和说明、删除仪表盘；卡片支持标题、半宽/整行、上下移动和移除。删除仪表盘会移除其中卡片，不删除原问数记录。
@@ -495,7 +543,7 @@ Agent 新会话保存 model_binding 于加密会话文档；旧会话不补绑�
 
 仪表盘支持从已有问数会话选择查询结果直接添加图表，以及使用 Tab 分组（每个仪表盘最多12个 Tab、共20张图表）。主区域和每个 Tab 均可放置多张图表；编辑卡片可调整半宽/整行及所在区域，排序在当前区域内生效。问数结果“保存到仪表盘”也可选择目标 Tab。Tab 名称和布局操作即时保存；删除 Tab 会把其中图表移回主区域，不删除查询。预览收起布局编辑操作。刷新全部仍更新所有区域的图表，不调用模型。
 
-此功能需前后端同时更新，并在启动新版后端前执行 `python manage.py migrate`（新增 `0018_dashboard_tabs`）。已有图表默认保留在主区域。前端验收：`FRONTEND_URL=http://127.0.0.1:5178 node scripts/insights-smoke.mjs`（需先构建并启动预览）。
+此功能需前后端同时更新，并在启动新版后端前执行 `python manage.py migrate --noinput`。页签结构已纳入 `ai/migrations/0001_consolidated.py`，原 `0018_dashboard_tabs` 已合并删除。已有图表默认保留在主区域。浏览器验收脚本应放在前端项目本地的 `local_tests/` 下；干净检出不包含本地测试脚本，不能将构建成功视为浏览器验收通过。
 
 
 添加图表使用对话预览选择器：左侧搜索和选择问数对话，右侧预览其中的图表或数据表并勾选，支持多选。标题、图形和字段沿用原查询配置，无需重新填写；部分添加失败时保留已完成项，只重试剩余项。Tab 内容区域支持右下角拖动调整宽高，或通过“调整尺寸”设置，宽度为4–12格、高度为320–1400像素；每个 Tab 独立保存尺寸，重新打开和预览保留布局，小屏宽度自动适配。尺寸保存在已有 tabs JSON 中，无新增数据库迁移，但需同时更新前后端以启用尺寸校验与保存。

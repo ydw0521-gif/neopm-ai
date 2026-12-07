@@ -6,6 +6,7 @@ from django.utils.module_loading import import_string
 from .conf import integer, option
 from .errors import AIError
 from .files import extract_file
+from .local_attachments import read_attachment
 from .scenarios import scenario
 from ops.events import emit
 
@@ -27,20 +28,25 @@ def collect(user, tenant_id, data, uploads=(), definition=None):
     sources = []
     object_type = data.get('source_type')
     attachments = data.get('attachment_ids', [])
-    if len(uploads) + len(attachments) > integer('MAX_FILES', 5):
+    paths = data.get('attachment_paths', [])
+    if len(uploads) + len(attachments) + len(paths) > integer('MAX_FILES', 5):
         raise AIError('too_many_files', '文件数量超过限制。')
     if attachments and not object_type:
         raise AIError('invalid_source', '业务附件必须关联到本次分析的业务对象。')
     if object_type:
         if object_type not in definition['object_types']:
             raise AIError('invalid_source', '该场景不支持此业务对象。')
-        business_data = {key: value for key, value in data.items() if key not in ('text', 'idempotency_key')}
+        business_data = {key: value for key, value in data.items() if key not in ('text', 'idempotency_key', 'attachment_paths')}
         emit('input.business_started', tenant_id=tenant_id, actor_id=user.pk, scenario=data['scenario'])
         business_sources = list(business_backend().collect_sources(user, tenant_id, business_data))
         sources.extend(business_sources)
         emit('input.business_completed', tenant_id=tenant_id, actor_id=user.pk, scenario=data['scenario'], source_count=len(business_sources))
     if data.get('text', '').strip():
         sources.append({'id': 'text:1', 'name': '提交的文本', 'location': 'text', 'text': data['text']})
+    for index, path in enumerate(paths, 1):
+        name, raw = read_attachment(tenant_id, path)
+        for segment in extract_file(name, raw):
+            sources.append({'id': 'local:' + str(index) + ':' + segment['location'], 'name': name, **segment})
     for index, upload in enumerate(uploads, 1):
         fields = {'tenant_id': tenant_id, 'actor_id': user.pk, 'scenario': data['scenario'], 'file_name': upload.name, 'file_index': index}
         started = time.monotonic()
