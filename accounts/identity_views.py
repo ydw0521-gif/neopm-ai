@@ -62,7 +62,7 @@ def checked(cls, data, **kwargs):
 
 def source_data(item):
     return {'id': str(item.pk), 'name': item.name, 'is_active': item.is_active,
-            'mapping': item.mapping, 'has_connection': bool(item.encrypted_connection),
+            'mapping': directory.validate_mapping(item.mapping), 'has_connection': bool(item.encrypted_connection),
             'bindings': [{'id': row.pk, 'external_tenant_id': row.external_tenant_id,
                           'tenant_id': row.tenant_id, 'is_active': row.is_active} for row in item.bindings.all()]}
 
@@ -94,7 +94,7 @@ def resolve_data_source(values, tenant_id):
     if values.pop('data_source_revision') != source.revision:
         raise ValidationError('数据源已更新，请重新选择表和字段。')
     tables = {f'{source.schema}.{table["name"]}': table for table in source.metadata if table.get('enabled', True)}
-    for kind, fields in directory.FIELDS.items():
+    for kind, fields in directory.mapping_fields(values['mapping']).items():
         entry = values['mapping'][kind]
         table = tables.get(entry['table'])
         if table is None:
@@ -102,9 +102,6 @@ def resolve_data_source(values, tenant_id):
         columns = {column['name'] for column in table['columns']}
         if any(entry[field] not in columns for field in fields):
             raise ValidationError('所选字段不在数据源表中，请重新选择。')
-        if 'active' in fields and not any(column['name'] == entry['active'] and
-                column['type'] in ('boolean', 'bool') for column in table['columns']):
-            raise ValidationError('有效状态字段须选择布尔类型字段。')
     # Keep a connection snapshot: later data-source edits must not silently change identity authority.
     values['connection'] = directory.validate_connection({
         'host': source.host, 'port': source.port, 'dbname': source.database,
@@ -142,7 +139,12 @@ class SourceView(DirectoryManageView):
         with transaction.atomic():
             item = self.get_source(source_id, lock=True)
             if item.bindings.exists():
-                changed = 'mapping' in values and values['mapping'] != item.mapping
+                previous_mapping = directory.validate_mapping(item.mapping)
+                updated_mapping = values.get('mapping', previous_mapping)
+                if 'organizations' not in previous_mapping and 'organizations' in updated_mapping:
+                    updated_mapping = {key: dict(value) for key, value in updated_mapping.items() if key != 'organizations'}
+                    updated_mapping['users'].pop('organization_id', None)
+                changed = updated_mapping != previous_mapping
                 if 'connection' in values:
                     previous = json.loads(decrypt(item.encrypted_connection))
                     changed = changed or any(values['connection'].get(key) != previous.get(key)

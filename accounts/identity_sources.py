@@ -13,9 +13,9 @@ from .models import IdentityTenantBinding, LocalRole
 
 
 FIELDS = {
-    'tenants': ('id', 'active'),
-    'users': ('id', 'tenant_id', 'active'),
-    'roles': ('id', 'tenant_id', 'name', 'active'),
+    'tenants': ('id',),
+    'users': ('id', 'tenant_id'),
+    'roles': ('id', 'tenant_id', 'name'),
     'user_roles': ('user_id', 'role_id', 'tenant_id'),
 }
 
@@ -33,17 +33,39 @@ def table_identifier(value):
     return identifier(value if '.' in value else 'public.' + value, table=True)
 
 
+def mapping_fields(value):
+    fields = dict(FIELDS)
+    if not isinstance(value, dict):
+        return fields
+    if 'user_roles' not in value:
+        fields.pop('user_roles')
+        fields['users'] = (*fields['users'], 'role_id')
+    if 'organizations' in value:
+        fields['users'] = (*fields['users'], 'organization_id')
+        org = value['organizations']
+        fields['organizations'] = ('id', 'tenant_id', 'name')
+        if isinstance(org, dict) and 'parent_id' in org:
+            fields['organizations'] += ('parent_id',)
+    return fields
+
+
 def validate_mapping(value):
-    if not isinstance(value, dict) or set(value) != set(FIELDS):
-        raise ValidationError('必须配置 tenants、users、roles、user_roles 映射。')
-    for kind, fields in FIELDS.items():
+    fields_by_kind = mapping_fields(value)
+    if not isinstance(value, dict) or set(value) != set(fields_by_kind):
+        raise ValidationError('请配置租户、用户、角色，并选择用户角色外键或用户角色关系表。')
+    normalized = {}
+    for kind, fields in fields_by_kind.items():
         entry = value[kind]
-        if not isinstance(entry, dict) or set(entry) != {'table', *fields}:
+        required = {'table', *fields}
+        legacy = {'active'} if kind != 'user_roles' else set()
+        if not isinstance(entry, dict) or not required <= set(entry) or set(entry) - required - legacy:
             raise ValidationError('身份表映射字段不完整或包含不支持的字段。')
         identifier(entry['table'], table=True)
         for field in fields:
             identifier(entry[field])
-    return value
+        # Old saved mappings may contain active; external status is no longer queried.
+        normalized[kind] = {key: entry[key] for key in ('table', *fields)}
+    return normalized
 
 
 def validate_connection(value):
@@ -82,14 +104,12 @@ def directory(source):
             connection.close()
 
 
-def select(cursor, source, kind, fields, conditions, active=False, limit=2001):
+def select(cursor, source, kind, fields, conditions, limit=2001):
     entry = source.mapping[kind]
     clauses, params = [], []
     for key, value in conditions.items():
         clauses.append(sql.SQL('CAST({} AS text) = %s').format(identifier(entry[key])))
         params.append(str(value))
-    if active:
-        clauses.append(sql.SQL('{} = TRUE').format(identifier(entry['active'])))
     query = sql.SQL('SELECT {} FROM {} WHERE {} LIMIT %s').format(
         sql.SQL(', ').join(sql.SQL('CAST({} AS text)').format(identifier(entry[key])) for key in fields),
         table_identifier(entry['table']), sql.SQL(' AND ').join(clauses))
@@ -108,19 +128,23 @@ def external_context(binding, user_id=None, include_roles=False):
         raise PermissionDenied('业务租户映射已停用。')
     tenant_id = binding.external_tenant_id
     with directory(source) as cursor:
-        if len(select(cursor, source, 'tenants', ['id'], {'id': tenant_id}, active=True)) != 1:
+        if len(select(cursor, source, 'tenants', ['id'], {'id': tenant_id})) != 1:
             raise PermissionDenied('外部业务租户不可用。')
         if user_id is not None:
-            users = select(cursor, source, 'users', ['id'], {'id': user_id, 'tenant_id': tenant_id}, active=True)
+            user_fields = ['id', 'role_id'] if include_roles and 'user_roles' not in source.mapping else ['id']
+            users = select(cursor, source, 'users', user_fields, {'id': user_id, 'tenant_id': tenant_id})
             if len(users) != 1:
                 raise PermissionDenied('外部业务用户不可用。')
         if not include_roles:
             return []
-        roles = select(cursor, source, 'roles', ['id', 'name'], {'tenant_id': tenant_id}, active=True)
+        roles = select(cursor, source, 'roles', ['id', 'name'], {'tenant_id': tenant_id})
         if user_id is not None:
-            memberships = select(cursor, source, 'user_roles', ['role_id'],
-                {'tenant_id': tenant_id, 'user_id': user_id})
-            ids = {row[0] for row in memberships}
+            if 'user_roles' in source.mapping:
+                memberships = select(cursor, source, 'user_roles', ['role_id'],
+                    {'tenant_id': tenant_id, 'user_id': user_id})
+                ids = {row[0] for row in memberships}
+            else:
+                ids = {users[0][1]} - {None}
             roles = [row for row in roles if row[0] in ids]
         return [{'id': row[0], 'name': row[1]} for row in roles]
 
@@ -157,3 +181,45 @@ def role_ids(user, tenant_id):
 def source_key(tenant_id):
     binding = binding_for(tenant_id)
     return str(binding.source_id) if binding else 'local'
+
+
+def organization_catalog(tenant_id):
+    binding = binding_for(tenant_id)
+    if not binding or 'organizations' not in binding.source.mapping:
+        return []
+    external_context(binding)
+    source = binding.source
+    fields = ['id', 'name']
+    if 'parent_id' in source.mapping['organizations']:
+        fields.append('parent_id')
+    with directory(source) as cursor:
+        rows = select(cursor, source, 'organizations', fields, {'tenant_id': binding.external_tenant_id})
+    ids = [row[0] for row in rows]
+    if len(ids) != len(set(ids)):
+        raise AIError('identity_directory_invalid', '组织编号不唯一，请检查身份映射。', 503)
+    parents = {row[0]: row[2] if len(row) > 2 else None for row in rows}
+    for current in parents:
+        seen = set()
+        while current in parents:
+            if current in seen:
+                raise AIError('identity_directory_invalid', '组织层级存在循环，请检查身份映射。', 503)
+            seen.add(current)
+            current = parents[current]
+    return [{'id': row[0], 'name': row[1], 'parent_id': row[2] if len(row) > 2 else None} for row in rows]
+
+
+def organization_ids(user, tenant_id):
+    binding = binding_for(tenant_id)
+    if not binding or 'organizations' not in binding.source.mapping:
+        return set()
+    from .system_auth import identity_for
+    identity = identity_for(user)
+    if not identity or identity.tenant_binding_id != binding.pk:
+        return set()
+    external_context(binding, identity.external_id)
+    with directory(binding.source) as cursor:
+        rows = select(cursor, binding.source, 'users', ['organization_id'],
+                      {'id': identity.external_id, 'tenant_id': binding.external_tenant_id})
+    if len(rows) != 1:
+        raise PermissionDenied('外部业务用户不可用。')
+    return {rows[0][0]} - {None}

@@ -130,7 +130,7 @@ def add_version(user, tenant_id, base_id, title, filename, raw, document_id=None
             document = previous.document if previous and not policy else KnowledgeDocument.objects.create(
                 tenant_id=tenant_id, base=base, title=title, owner_id=user.pk)
         if policy:
-            access.save_policy(document, policy.get('access_mode', document.access_mode), policy_roles)
+            access.save_policy(document, policy.get('access_mode', document.access_mode), policy_roles, policy.get('organization_policy'))
         previous = document.versions.filter(digest=digest, chunking_fingerprint=fingerprint).first()
         if previous:
             return document, previous, False

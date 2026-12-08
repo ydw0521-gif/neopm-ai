@@ -38,6 +38,7 @@ class BaseInput(RetrievalInput, Strict):
     embedding_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     chunking_config = serializers.JSONField(required=False)
     access_mode = serializers.ChoiceField(choices=['all', 'restricted'], required=False)
+    organization_policy = serializers.JSONField(required=False)
     allowed_role_ids = serializers.ListField(child=serializers.CharField(max_length=128), max_length=2000, required=False)
 
     def validate_chunking_config(self, value):
@@ -61,6 +62,7 @@ class DocumentInput(Strict):
     text = serializers.CharField(max_length=100000, required=False)
     file = serializers.FileField(required=False)
     access_mode = serializers.ChoiceField(choices=['inherit', 'restricted'], required=False)
+    organization_policy = serializers.JSONField(required=False)
     allowed_role_ids = serializers.ListField(child=serializers.CharField(max_length=128), max_length=2000, required=False)
 
     def validate(self, attrs):
@@ -76,6 +78,7 @@ class PublishInput(Strict):
 class ToggleInput(Strict):
     is_enabled = serializers.BooleanField(required=False)
     access_mode = serializers.ChoiceField(choices=['inherit', 'restricted'], required=False)
+    organization_policy = serializers.JSONField(required=False)
     allowed_role_ids = serializers.ListField(child=serializers.CharField(max_length=128), max_length=2000, required=False)
 
 
@@ -170,7 +173,7 @@ class OptionsView(AIView):
 class RolesView(ManageView):
     def get(self, request):
         return response({'identity_source': access.source_key(self.tenant_id),
-                         'roles': access.role_catalog(self.tenant_id)})
+                         'roles': access.role_catalog(self.tenant_id), 'organizations': access.organization_catalog(self.tenant_id)})
 
 
 class EmbeddingsView(ManageView):
@@ -241,7 +244,7 @@ class BasesView(ManageView):
         try:
             with transaction.atomic():
                 item = KnowledgeBase.objects.create(tenant_id=self.tenant_id, owner_id=request.user.pk, **values)
-                access.save_policy(item, item.access_mode, roles)
+                access.save_policy(item, item.access_mode, roles, values.get('organization_policy'))
         except IntegrityError:
             raise AIError('knowledge_conflict', '知识库名称已存在。', 409) from None
         return response(base_data(item, request.user), 201)
@@ -265,7 +268,7 @@ class BaseView(ManageView):
                 for key, value in values.items():
                     setattr(base, key, value)
                 base.save()
-                access.save_policy(base, base.access_mode, roles)
+                access.save_policy(base, base.access_mode, roles, values.get('organization_policy'))
         except IntegrityError:
             raise AIError('knowledge_conflict', '知识库名称已存在。', 409) from None
         return response(base_data(base, request.user))
@@ -297,7 +300,7 @@ def upload(view, request, base_id, document_id=None):
     raw = file.read(10 * 1024 * 1024 + 1) if file is not None else values['text'].encode('utf-8')
     document, version, created = services.add_version(request.user, view.tenant_id, base_id,
         values['title'], file.name if file is not None else 'document.txt', raw, document_id,
-        policy={key: values[key] for key in ('access_mode', 'allowed_role_ids') if key in values})
+        policy={key: values[key] for key in ('access_mode', 'allowed_role_ids', 'organization_policy') if key in values})
     return response({'document': services.document_data(document), 'version': services.version_data(version), 'reused': not created}, 201 if created else 200)
 
 
@@ -314,7 +317,7 @@ class DocumentView(ManageView):
             if 'is_enabled' in values:
                 item.is_enabled = values['is_enabled']
                 item.save(update_fields=['is_enabled', 'updated_at'])
-            access.save_policy(item, values.get('access_mode', item.access_mode), roles)
+            access.save_policy(item, values.get('access_mode', item.access_mode), roles, values.get('organization_policy'))
         return response({'id': str(item.pk), 'is_enabled': item.is_enabled, **access.policy_data(item)})
 
     def delete(self, request, document_id):

@@ -19,6 +19,7 @@ class KnowledgeBase(TenantRecord):
     description = models.CharField(max_length=1000, blank=True)
     is_enabled = models.BooleanField(default=True)
     owner_id = models.PositiveBigIntegerField()
+    organization_policy = models.JSONField(default=dict, blank=True)
     access_mode = models.CharField(max_length=12, default='all', choices=[('all', '租户内全员'), ('restricted', '指定角色')])
     embedding = models.ForeignKey(EmbeddingConfiguration, null=True, on_delete=models.PROTECT)
     # 默认值即参数化前 index.ranked() 里的常量，保证迁移后检索行为不变。
@@ -38,6 +39,7 @@ class KnowledgeDocument(TenantRecord):
     base = models.ForeignKey(KnowledgeBase, on_delete=models.PROTECT, related_name='documents')
     title = models.CharField(max_length=200)
     owner_id = models.PositiveBigIntegerField()
+    organization_policy = models.JSONField(default=dict, blank=True)
     access_mode = models.CharField(max_length=12, default='inherit', choices=[('inherit', '继承知识库'), ('restricted', '指定角色')])
     is_enabled = models.BooleanField(default=True)
     is_deleted = models.BooleanField(default=False)
