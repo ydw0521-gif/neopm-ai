@@ -226,13 +226,18 @@ class QuestionsView(InsightView):
 
 class SQLInput(StrictSerializer):
     sql=serializers.CharField(max_length=20000,trim_whitespace=True)
+    max_rows=serializers.IntegerField(min_value=1,max_value=10000,default=200)
+    max_columns=serializers.IntegerField(min_value=1,max_value=1000,default=60)
+    timeout_seconds=serializers.IntegerField(min_value=1,max_value=300,default=10)
 
 
 class SQLView(InsightView):
     """Manual queries use the same tenant scope, AST policy and read-only connection as AI queries."""
     def get(self,request,pk):
         source=services.source_for(self.tenant_id,pk,enabled=True)
-        return response({'schema':source.schema,'tables':[
+        limits={name:{'default':field.default,'min':field.min_value,'max':field.max_value}
+                for name,field in SQLInput().fields.items() if name != 'sql'}
+        return response({'schema':source.schema,'query_limits':limits,'tables':[
             {'name':t['name'],'description':t.get('description',''),'columns':t.get('columns',[])}
             for t in source.metadata if t.get('enabled',True)]})
 
@@ -241,9 +246,12 @@ class SQLView(InsightView):
         from .sql import validate
         values=SQLInput(data=request.data);values.is_valid(raise_exception=True)
         source=services.source_for(self.tenant_id,pk,enabled=True)
-        statement,tables=validate(values.validated_data['sql'],source)
+        options={name:values.validated_data[name] for name in ('max_rows','max_columns','timeout_seconds')}
+        statement,tables=validate(values.validated_data['sql'],source,maximum=options['max_rows'])
         started=time.monotonic()
-        payload=database.execute(source,statement)
+        payload=database.execute(source,statement,maximum=options['max_rows'],
+                                 max_columns=options['max_columns'],timeout_seconds=options['timeout_seconds'])
         payload.update(sql=statement,tables=tables,chart='table',title='SQL 查询结果',
+            query_limits=options,
             duration_ms=round((time.monotonic()-started)*1000))
         return response(payload)

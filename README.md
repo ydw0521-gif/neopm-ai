@@ -517,6 +517,12 @@ V1 阶段当时尚未实现 V2 Redis 熔断和自动健康探测；后续实现�
 
 `python manage.py test local_tests.ai.test_insights --settings=local_tests.ai.settings --noinput` 验证查询安全、凭据、租户/归属、幂等、并发、元数据编辑、RAG调用、解读降级和历史失效。模型响应与业务查询由测试替身提供，不调用真实模型。真实 PostgreSQL 连接、表注释、聚合、只读会话、精确小数及截断另使用隔离临时实例验收。
 
+### 手动 SQL 查询参数
+
+`POST /api/ai/insights/sources/{id}/sql/` 接受 `sql` 以及三个可选整数参数：`max_rows`（默认200，范围1–10000）、`max_columns`（默认60，范围1–1000）、`timeout_seconds`（默认10秒，范围1–300秒）。页面留空时不发送该参数，后端使用默认值；这些参数仅作用于本次手动查询，智能问数和看板仍沿用原限制。GET 同一地址返回 `query_limits`，包含默认值和允许范围。
+
+例如：`{"sql":"SELECT id FROM project","max_rows":500,"max_columns":100,"timeout_seconds":30}`。SQL 中更小的 LIMIT 会保留；列数超过所选上限时报错，不会静默删列。结果仍有约250KB总大小和单元格2000字符的截断限制，返回 `truncated` 提示。超时时间设置为数据库端 statement_timeout，不会关闭只读事务或表/函数校验；部署时代理和应用服务器超时应覆盖查询等待时间。
+
 
 ### 个人仪表盘
 

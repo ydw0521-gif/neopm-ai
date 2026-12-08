@@ -11,13 +11,13 @@ from ai.security import decrypt
 
 
 @contextmanager
-def connect(source, password=None):
+def connect(source, password=None, timeout_seconds=10):
     connection = None
     try:
         connection = psycopg2.connect(host=source.host, port=source.port, dbname=source.database,
             user=source.username, password=password if password is not None else decrypt(source.encrypted_password),
             sslmode=source.sslmode, connect_timeout=5, application_name='neopm-insights',
-            options='-c statement_timeout=10000 -c lock_timeout=1000 -c idle_in_transaction_session_timeout=15000 -c default_transaction_read_only=on')
+            options=f'-c statement_timeout={int(timeout_seconds) * 1000} -c lock_timeout=1000 -c idle_in_transaction_session_timeout=15000 -c default_transaction_read_only=on')
         connection.set_session(readonly=True)
         with connection.cursor() as cursor:
             # All business tables are schema-qualified by the validator. Keep
@@ -26,7 +26,7 @@ def connect(source, password=None):
         yield connection
     except psycopg2.Error as error:
         if error.pgcode == '57014':
-            raise AIError('query_timeout', '查询超过10秒，请缩小时间或数据范围。', 504) from None
+            raise AIError('query_timeout', f'查询超过{timeout_seconds}秒，请缩小时间或数据范围，或调整超时时间。', 504) from None
         raise AIError('data_connection_failed', '数据库连接或查询失败，请检查连接、只读账号、表结构和查询条件。') from None
     finally:
         if connection is not None:
@@ -108,12 +108,12 @@ def cell(value):
     return text if len(text)<=2000 else text[:2000]+'…[内容已截断]'
 
 
-def execute(source, statement, maximum=200):
-    with connect(source) as connection, connection.cursor() as cursor:
+def execute(source, statement, maximum=200, max_columns=60, timeout_seconds=10):
+    with connect(source, timeout_seconds=timeout_seconds) as connection, connection.cursor() as cursor:
         cursor.execute(statement)
         columns = [item.name for item in cursor.description]
-        if len(columns)>60:
-            raise AIError('result_capacity','返回列超过60列，请明确所需字段。')
+        if len(columns)>max_columns:
+            raise AIError('result_capacity',f'返回列超过{max_columns}列，请明确所需字段或调整最大返回列数。')
         rows, size, truncated = [], 0, False
         for row in cursor.fetchmany(maximum+1):
             if len(rows)>=maximum:
