@@ -16,12 +16,23 @@ from .models import IdentitySource, IdentityTenantBinding, LocalRole, Tenant, Us
 
 class SourceInput(StrictSerializer):
     name = serializers.CharField(max_length=100)
-    connection = serializers.JSONField(write_only=True)
+    connection = serializers.JSONField(write_only=True, required=False)
+    data_source_id = serializers.IntegerField(min_value=1, required=False, write_only=True)
+    data_source_revision = serializers.IntegerField(min_value=1, required=False, write_only=True)
     mapping = serializers.JSONField()
     is_active = serializers.BooleanField(required=False)
     password = serializers.CharField(max_length=2048, trim_whitespace=False, write_only=True, required=False)
 
     def validate(self, attrs):
+        if 'data_source_id' in attrs:
+            if 'connection' in attrs or 'password' in attrs:
+                raise ValidationError('选择数据源时无需提交连接或密码。')
+            if 'data_source_revision' not in attrs or 'mapping' not in attrs:
+                raise ValidationError('请选择数据源的表和字段。')
+        elif 'data_source_revision' in attrs:
+            raise ValidationError('请同时选择数据源。')
+        elif not self.partial and 'connection' not in attrs:
+            raise ValidationError('请选择数据源。')
         if 'password' in attrs and (not self.partial or 'connection' in attrs):
             raise ValidationError('单独轮换密码仅用于修改现有身份源，不能同时提交连接配置。')
         return attrs
@@ -64,12 +75,51 @@ class DirectoryManageView(AIView):
             raise PermissionDenied('需要接入系统管理权限。')
 
 
+class IdentityDataSourcesView(DirectoryManageView):
+    def get(self, request):
+        from ai.insights.models import DataSource
+        return response([{'id': row.pk, 'name': row.name, 'schema': row.schema,
+                          'revision': row.revision,
+                          'tables': [table for table in row.metadata if table.get('enabled', True)]}
+                         for row in DataSource.objects.filter(tenant_id=self.tenant_id, is_enabled=True).order_by('id')])
+
+
+def resolve_data_source(values, tenant_id):
+    if 'data_source_id' not in values:
+        return values
+    from ai.insights.models import DataSource
+    source = DataSource.objects.filter(pk=values.pop('data_source_id'), tenant_id=tenant_id, is_enabled=True).first()
+    if source is None:
+        raise NotFound('数据源不存在或已停用。')
+    if values.pop('data_source_revision') != source.revision:
+        raise ValidationError('数据源已更新，请重新选择表和字段。')
+    tables = {f'{source.schema}.{table["name"]}': table for table in source.metadata if table.get('enabled', True)}
+    for kind, fields in directory.FIELDS.items():
+        entry = values['mapping'][kind]
+        table = tables.get(entry['table'])
+        if table is None:
+            raise ValidationError('所选表不在数据源已同步并启用的表中。')
+        columns = {column['name'] for column in table['columns']}
+        if any(entry[field] not in columns for field in fields):
+            raise ValidationError('所选字段不在数据源表中，请重新选择。')
+        if 'active' in fields and not any(column['name'] == entry['active'] and
+                column['type'] in ('boolean', 'bool') for column in table['columns']):
+            raise ValidationError('有效状态字段须选择布尔类型字段。')
+    # Keep a connection snapshot: later data-source edits must not silently change identity authority.
+    values['connection'] = directory.validate_connection({
+        'host': source.host, 'port': source.port, 'dbname': source.database,
+        'user': source.username, 'password': decrypt(source.encrypted_password),
+        'sslmode': source.sslmode if source.sslmode in ('verify-ca', 'verify-full') else 'require',
+    })
+    return values
+
+
 class SourcesView(DirectoryManageView):
     def get(self, request):
         return response([source_data(row) for row in IdentitySource.objects.filter(owner_tenant_id=self.tenant_id)])
 
     def post(self, request):
-        values = checked(SourceInput, request.data)
+        values = resolve_data_source(checked(SourceInput, request.data), self.tenant_id)
         connection = values.pop('connection')
         item = IdentitySource.objects.create(owner_tenant_id=self.tenant_id,
             encrypted_connection=encrypt(json.dumps(connection)), **values)
@@ -88,7 +138,7 @@ class SourceView(DirectoryManageView):
         return item
 
     def patch(self, request, source_id):
-        values = checked(SourceInput, request.data, partial=True)
+        values = resolve_data_source(checked(SourceInput, request.data, partial=True), self.tenant_id)
         with transaction.atomic():
             item = self.get_source(source_id, lock=True)
             if item.bindings.exists():

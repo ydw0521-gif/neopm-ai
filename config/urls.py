@@ -11,6 +11,7 @@ from accounts import identity_views as identities
 urlpatterns = [
     path('api/docs/', docs_view, name='api-docs'),
     path('api/schema/', schema_view, name='api-schema'),
+    path('api/integration/identity-data-sources/', identities.IdentityDataSourcesView.as_view()),
     path('api/integration/identity-sources/', identities.SourcesView.as_view()),
     path('api/integration/identity-sources/<uuid:source_id>/', identities.SourceView.as_view()),
     path('api/integration/identity-sources/<uuid:source_id>/bindings/', identities.BindingsView.as_view()),
