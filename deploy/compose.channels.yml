@@ -1,4 +1,4 @@
-# 与根 compose.yaml 合并，仅启动 channels 服务；镜像需包含渠道 SDK。
+# 可选的渠道专用镜像覆盖；默认部署已包含 channels，无需合并此文件。
 services:
   channels:
     image: ${AI_CHANNELS_IMAGE:?请设置包含渠道依赖的镜像}

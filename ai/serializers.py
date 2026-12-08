@@ -119,7 +119,7 @@ class CustomScenarioSerializer(StrictSerializer):
     scenario = serializers.RegexField(SCENARIO_CODE_PATTERN, required=False)
     name = serializers.CharField(max_length=100)
     instruction = serializers.CharField(max_length=2000, allow_blank=True, required=False, default='')
-    output_fields = OutputFieldSerializer(many=True, min_length=1, max_length=30)
+    output_fields = OutputFieldSerializer(many=True, min_length=1)
     is_enabled = serializers.BooleanField(required=False, default=True)
 
     def validate_scenario(self, value):

@@ -1,3 +1,4 @@
 -r requirements.lock.txt
 # 容器入口使用 WSGI 服务；本地开发不需要安装。
 gunicorn==26.2.0
+-r scripts/chat_gateway/requirements.txt

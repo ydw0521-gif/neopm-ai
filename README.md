@@ -138,27 +138,19 @@ API 错误统一返回 `result/code/message/client_msg/data/request_id/details`�
 ### 通过管理台配置企业微信
 
 1. 发布新后端并运行数据库迁移，然后发布新前端。使用超级管理员或有 `accounts.manage_integrations` 权限的账号进入「渠道接入」。
-2. 启动渠道进程。该进程使用与后端相同的数据库配置、`DJANGO_SECRET_KEY` 和 `AI_ENCRYPTION_KEY`。安装 `python -m pip install -c requirements.lock.txt -r scripts/chat_gateway/requirements.txt`，设置 `NEOPM_AI_URL`（服务器使用 AI 后端的 HTTPS 地址，本机可用 `http://127.0.0.1:8010`），运行 `python manage.py run_chat_channels`。管理台渠道的消息投递状态保存在同一 PostgreSQL 数据库，不再使用本地 SQLite 去重文件。
+2. Docker 默认部署和 Jenkins 发布会自动启动 `channels` 常驻进程，镜像已包含渠道 SDK。在服务器 `.env` 设置 `NEOPM_AI_URL=https://实际后端域名`，使用与后端相同的数据库配置、`DJANGO_SECRET_KEY` 和 `AI_ENCRYPTION_KEY`。非 Docker 本地运行时，安装 `python -m pip install -c requirements.lock.txt -r scripts/chat_gateway/requirements.txt`，设置 `NEOPM_AI_URL` 后执行一次 `python manage.py run_chat_channels`。
 3. 在「渠道接入」录入 Bot ID 和 Secret，选「按企业微信设置」或额外填写试点白名单，启用后等待「已连接」。AI 接入客户端自动创建。管理员可继续编辑或停用。
 4. 用获准员工的企业微信单聊发一条消息，确认收到答案。迁移已有机器人时先退出旧的独立 `wecom.py` 进程。同一个 Bot ID 只运行一处。管理台新建渠道使用独立 AI 接入身份，原有会话不会自动迁移。
 
-Docker 部署可基于当前后端镜像构建渠道运行镜像，在原部署目录使用下面的命令。将示例 HTTPS 地址换成实际地址。
+默认部署的渠道进程每 4 秒检查已提交的配置；保存并启用后自动建立连接，修改配置自动重连，停用后断开。进程异常退出由 Docker 自动重启，无需每次保存后执行命令。没有启用渠道时，进程保持待命。
+
+管理台渠道的消息投递状态保存在同一 PostgreSQL 数据库，不依赖本地 SQLite 去重文件。本机开发可将 `NEOPM_AI_URL` 设置为 `http://127.0.0.1:8010`。
+
+已有部署升级时，先在服务器 `.env` 配置 `NEOPM_AI_URL`，使用新镜像重新部署。若之前手动运行了独立机器人进程或容器，应先停止它，避免同一个 Bot ID 重复连接。可用以下命令查看状态：
 
 ```bash
-cd /opt/apps/neopm_ai
-. ./.release.env
-docker build -t neopm-ai-channels:local - <<DOCKERFILE
-FROM ${AI_APP_IMAGE}
-USER root
-RUN pip install --no-cache-dir -c requirements.lock.txt -r scripts/chat_gateway/requirements.txt
-USER ai
-DOCKERFILE
-docker run -d --name neopm-ai-channels --restart unless-stopped \
-  --network neopm-ai_default --env-file .env \
-  -e NEOPM_AI_ENV=production -e DB_ENGINE=postgresql -e DB_HOST=postgres -e DB_PORT=5432 \
-  -e NEOPM_AI_URL=https://ai.example.com \
-  --mount type=volume,source=neopm-ai-channel-data,target=/app/.local \
-  neopm-ai-channels:local python manage.py run_chat_channels
+docker compose ps channels
+docker compose logs --tail=100 channels
 ```
 
 ## 部署结构
@@ -178,6 +170,7 @@ docker run -d --name neopm-ai-channels --restart unless-stopped \
 | `postgres` / `redis` | 数据库存储与任务队列，使用持久数据卷 |
 | `migrate` | 发布时执行数据库迁移，完成后退出 |
 | `backend` / `worker` | API 服务；消费 `celery,knowledge` 两个队列 |
+| `channels` | 自动发现启用的渠道配置，维护企业微信连接并处理消息 |
 | `alerts` | 每 60 秒扫描告警 |
 | `maintenance` | 单实例，每 60 秒回收超时任务及到期 AI 内容 |
 

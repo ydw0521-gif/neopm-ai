@@ -63,6 +63,7 @@ printf '%s\n' "$backup" > "$record_dir/database-backup.txt"
 compose run --rm --no-deps migrate
 # 迁移已单独成功执行，此处不再依赖旧迁移容器或启动前端。
 compose up -d --no-build --no-deps --wait --wait-timeout 180 backend worker alerts maintenance
+compose up -d --no-build --no-deps --wait --wait-timeout 180 channels
 compose exec -T backend python manage.py shell -c \
   'from django.db import connection; connection.cursor().execute("SELECT 1")'
 compose exec -T worker sh -c 'celery -A config inspect ping --destination "celery@$HOSTNAME" --timeout=15'

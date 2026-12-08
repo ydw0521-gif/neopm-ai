@@ -2,6 +2,7 @@ FROM python:3.10-slim-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY requirements.lock.txt requirements.deploy.txt ./
+COPY scripts/chat_gateway/requirements.txt scripts/chat_gateway/requirements.txt
 RUN pip install --no-cache-dir -r requirements.deploy.txt
 ARG WITH_DOCLING=true
 COPY requirements.docling.txt ./
