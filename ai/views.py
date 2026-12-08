@@ -233,6 +233,19 @@ class ScenarioListView(AIView):
 
 
 class CustomScenarioView(AIView):
+    def delete(self, request, code):
+        self.admin()
+        if code in SCENARIOS:
+            raise ValidationError('内置场景不能删除，可在场景设置中停用。')
+        with transaction.atomic():
+            item = ScenarioSetting.objects.select_for_update().filter(
+                tenant_id=self.tenant_id, scenario=code).exclude(name='').first()
+            if item is None:
+                raise AIError('invalid_scenario', '自定义场景不存在。', 404)
+            item.delete()
+        emit('scenario.deleted', message='自定义场景已删除', scenario=code)
+        return response()
+
     def patch(self, request, code):
         self.admin()
         with transaction.atomic():
