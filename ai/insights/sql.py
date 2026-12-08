@@ -31,7 +31,9 @@ def validate(statement, source, maximum=200):
                 reject()
             if isinstance(node, exp.Dot) and isinstance(node.expression, exp.Func):
                 reject()
-            if isinstance(node, exp.Func):
+            # SQLGlot also models boolean connectors as Func nodes. They are
+            # operators, not calls subject to the function allowlist.
+            if isinstance(node, exp.Func) and not isinstance(node, (exp.And, exp.Or)):
                 name = node.name.upper() if isinstance(node, exp.Anonymous) else node.sql_name()
                 if name not in SAFE_FUNCTIONS:
                     reject()
