@@ -16,6 +16,7 @@ urlpatterns = [
     path('documents/<uuid:document_id>/versions/', views.VersionsView.as_view()),
     path('documents/<uuid:document_id>/rebuild/', views.DocumentRebuildView.as_view()),
     path('versions/<uuid:version_id>/', views.VersionView.as_view()),
+    path('versions/<uuid:version_id>/status/', views.VersionStatusView.as_view()),
     path('versions/<uuid:version_id>/retry/', views.RetryView.as_view()),
     path('versions/<uuid:version_id>/publish/', views.PublishView.as_view()),
     path('search/', views.SearchView.as_view()),
