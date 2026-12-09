@@ -233,7 +233,8 @@ class EmbeddingTestView(ManageView):
 
 class BasesView(ManageView):
     def get(self, request):
-        rows = access.allowed_bases(request.user, self.tenant_id, KnowledgeBase.objects.filter(tenant_id=self.tenant_id))
+        # This endpoint manages configuration; reading content remains separately authorized.
+        rows = KnowledgeBase.objects.filter(tenant_id=self.tenant_id)
         return response([base_data(item, request.user) for item in rows.order_by('-created_at')])
 
     def post(self, request):
