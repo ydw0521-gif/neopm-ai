@@ -7,6 +7,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied, NotFound, ValidationError
 
 from ai.security import decrypt, encrypt
+from ai.errors import AIError
 from ai.strict_serializers import StrictSerializer
 from ai.views import AIView, response
 from . import identity_sources as directory
@@ -176,9 +177,9 @@ class BindingsView(SourceView):
             source = self.get_source(source_id, lock=True)
             tenant = Tenant.objects.select_for_update().get(pk=self.tenant_id)
             if IdentityTenantBinding.objects.filter(tenant=tenant).exists():
-                raise ValidationError('当前系统已绑定身份目录，不能重复绑定。')
+                raise AIError('identity_already_bound', '当前系统已绑定身份目录，不能重复绑定。')
             if source.bindings.filter(external_tenant_id=values['external_tenant_id']).exists():
-                raise ValidationError('该外部范围已有旧版绑定，请先迁移旧空间数据和授权。')
+                raise AIError('identity_legacy_binding', '该身份范围仍被旧空间的绑定占用，停用不会释放绑定；请先清理或迁移旧绑定后再试。')
             # 外部目录为当前系统提供身份，不另建数据空间。
             binding = IdentityTenantBinding(source=source, tenant=tenant, **values)
             directory.external_context_unsaved(binding)
