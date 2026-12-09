@@ -1,6 +1,5 @@
 """身份源、业务租户映射和本地角色的管理 API。"""
 import json
-import uuid
 
 from django.db import transaction
 from django.db.models import Q
@@ -64,7 +63,8 @@ def source_data(item):
     return {'id': str(item.pk), 'name': item.name, 'is_active': item.is_active,
             'mapping': directory.validate_mapping(item.mapping), 'has_connection': bool(item.encrypted_connection),
             'bindings': [{'id': row.pk, 'external_tenant_id': row.external_tenant_id,
-                          'tenant_id': row.tenant_id, 'is_active': row.is_active} for row in item.bindings.all()]}
+                          'tenant_id': row.tenant_id, 'is_current_space': row.tenant_id == item.owner_tenant_id,
+                          'is_active': row.is_active} for row in item.bindings.all()]}
 
 
 class DirectoryManageView(AIView):
@@ -118,8 +118,12 @@ class SourcesView(DirectoryManageView):
     def post(self, request):
         values = resolve_data_source(checked(SourceInput, request.data), self.tenant_id)
         connection = values.pop('connection')
-        item = IdentitySource.objects.create(owner_tenant_id=self.tenant_id,
-            encrypted_connection=encrypt(json.dumps(connection)), **values)
+        with transaction.atomic():
+            Tenant.objects.select_for_update().get(pk=self.tenant_id)
+            if IdentitySource.objects.filter(owner_tenant_id=self.tenant_id).exists():
+                raise ValidationError('当前系统已配置身份来源，请修改现有配置。')
+            item = IdentitySource.objects.create(owner_tenant_id=self.tenant_id,
+                encrypted_connection=encrypt(json.dumps(connection)), **values)
         return response(source_data(item), 201)
 
 
@@ -150,7 +154,7 @@ class SourceView(DirectoryManageView):
                     changed = changed or any(values['connection'].get(key) != previous.get(key)
                         for key in ('host', 'port', 'dbname', 'user', 'sslmode'))
                 if changed:
-                    raise ValidationError('已有租户映射的身份源不能替换数据来源或字段映射；请新建身份源并显式迁移授权。')
+                    raise ValidationError('已绑定身份目录不能替换数据来源或身份字段；更换前需要显式迁移用户身份和授权。')
             if 'connection' in values:
                 item.encrypted_connection = encrypt(json.dumps(values.pop('connection')))
             if 'password' in values:
@@ -170,10 +174,12 @@ class BindingsView(SourceView):
         values = checked(BindingInput, request.data)
         with transaction.atomic():
             source = self.get_source(source_id, lock=True)
+            tenant = Tenant.objects.select_for_update().get(pk=self.tenant_id)
+            if IdentityTenantBinding.objects.filter(tenant=tenant).exists():
+                raise ValidationError('当前系统已绑定身份目录，不能重复绑定。')
             if source.bindings.filter(external_tenant_id=values['external_tenant_id']).exists():
-                raise ValidationError('该外部租户已有映射。')
-            # 新建最小内部隔离空间，不接管任何已有本地租户或其授权。
-            tenant = Tenant.objects.create(name='identity-space-' + uuid.uuid4().hex)
+                raise ValidationError('该外部范围已有旧版绑定，请先迁移旧空间数据和授权。')
+            # 外部目录为当前系统提供身份，不另建数据空间。
             binding = IdentityTenantBinding(source=source, tenant=tenant, **values)
             directory.external_context_unsaved(binding)
             binding.save()

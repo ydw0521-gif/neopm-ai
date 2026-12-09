@@ -138,8 +138,11 @@ def authenticate_system(request, token):
     target_tenant_id = client.tenant_id
     if client.identity_source_id:
         external_tenant = request.headers.get('X-External-Tenant-Id', '')
-        binding = IdentityTenantBinding.objects.select_related('source', 'tenant').filter(
-            source_id=client.identity_source_id, external_tenant_id=external_tenant, is_active=True).first()
+        bindings = IdentityTenantBinding.objects.select_related('source', 'tenant').filter(
+            source_id=client.identity_source_id, is_active=True)
+        # 当前系统绑定是默认身份范围；旧版绑定仍须显式提供范围。
+        binding = (bindings.filter(external_tenant_id=external_tenant).first() if external_tenant
+                   else bindings.filter(tenant_id=client.tenant_id).first())
         if binding is None or client.identity_source.owner_tenant_id != client.tenant_id:
             raise PermissionDenied('需要有效的外部业务租户。')
         target_tenant_id = binding.tenant_id
