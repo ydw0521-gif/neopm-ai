@@ -1,4 +1,4 @@
-"""管理能力不授予阅读能力；角色来自数据空间绑定的权威身份源。"""
+"""超级管理员可访问当前空间的知识；业务用户按角色和组织授权。"""
 from django.db.models import Q
 from rest_framework.exceptions import ValidationError
 
@@ -28,7 +28,14 @@ def source_key(tenant_id):
     return resolve(tenant_id)
 
 
+def is_platform_admin(user):
+    return bool(user and user.is_authenticated and user.is_active and user.is_superuser
+        and not getattr(user, 'is_integration_identity', False))
+
+
 def allowed_bases(user, tenant_id, queryset):
+    if is_platform_admin(user):
+        return queryset.filter(tenant_id=tenant_id)
     roles = role_ids(user, tenant_id)
     grants = KnowledgeBaseGrant.objects.filter(role_id__in=roles, base__tenant_id=tenant_id).values('base_id')
     rows = queryset.filter(tenant_id=tenant_id).filter(Q(access_mode='all') | Q(access_mode='restricted', pk__in=grants))
@@ -36,6 +43,8 @@ def allowed_bases(user, tenant_id, queryset):
 
 
 def allowed_documents(user, tenant_id, queryset):
+    if is_platform_admin(user):
+        return queryset.filter(tenant_id=tenant_id, base__tenant_id=tenant_id)
     roles = role_ids(user, tenant_id)
     bases = KnowledgeBaseGrant.objects.filter(role_id__in=roles, base__tenant_id=tenant_id).values('base_id')
     documents = KnowledgeDocumentGrant.objects.filter(role_id__in=roles, document__tenant_id=tenant_id).values('document_id')

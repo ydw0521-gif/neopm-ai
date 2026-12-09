@@ -355,9 +355,12 @@ class VersionView(ManageView):
 class VersionStatusView(ManageView):
     def get(self, request, version_id):
         # Uploaders can track their own job even when content permissions exclude them.
-        item = KnowledgeVersion.objects.filter(pk=version_id, tenant_id=self.tenant_id,
-            owner_id=request.user.pk, document__tenant_id=self.tenant_id,
-            document__base__tenant_id=self.tenant_id, document__is_deleted=False).first()
+        rows = KnowledgeVersion.objects.filter(pk=version_id, tenant_id=self.tenant_id,
+            document__tenant_id=self.tenant_id,
+            document__base__tenant_id=self.tenant_id, document__is_deleted=False)
+        if not access.is_platform_admin(request.user):
+            rows = rows.filter(owner_id=request.user.pk)
+        item = rows.first()
         if item is None:
             raise AIError('knowledge_unavailable', '上传任务不存在或无权访问。', 404)
         return response({'id': str(item.pk), **{key: getattr(item, key) for key in

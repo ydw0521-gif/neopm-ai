@@ -182,6 +182,8 @@ class SourceView(DirectoryManageView):
         with transaction.atomic():
             tenant = Tenant.objects.select_for_update().get(pk=self.tenant_id)
             item = self.get_source(source_id, lock=True)
+            if 'password' in values and item.data_source_id:
+                raise ValidationError('连接密码请在关联数据源中修改。')
             validate_configuration = validate_configuration or ('connection' in values and item.bindings.filter(tenant=tenant).exists())
             actual_revision = lifecycle.revision(item)
             if expected_revision is not None and expected_revision != actual_revision:

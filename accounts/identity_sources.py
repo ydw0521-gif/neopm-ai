@@ -82,13 +82,30 @@ def validate_connection(value):
     return {**value, 'sslmode': value.get('sslmode', 'require')}
 
 
+def connection_config(source):
+    config = validate_connection(json.loads(decrypt(source.encrypted_connection)))
+    if getattr(source, 'data_source_id', None):
+        from ai.insights.models import DataSource
+        data_source = DataSource.objects.filter(pk=source.data_source_id,
+            tenant_id=source.owner_tenant_id, is_enabled=True).first()
+        if data_source is None:
+            raise AIError('identity_source_unavailable', '关联数据源不存在或已停用，请检查数据源配置。', 503)
+        target = {'host': data_source.host, 'port': data_source.port,
+            'dbname': data_source.database, 'user': data_source.username,
+            'sslmode': data_source.sslmode if data_source.sslmode in ('verify-ca', 'verify-full') else 'require'}
+        if any(config[key] != value for key, value in target.items()):
+            raise AIError('identity_source_changed', '数据源连接目标已变更，请在身份与权限中重新验证并保存配置。', 503)
+        config['password'] = decrypt(data_source.encrypted_password)
+    return config
+
+
 @contextmanager
 def directory(source):
     if not source.is_active or getattr(source, 'is_deleted', False):
         raise PermissionDenied('身份源已停用。')
     connection = None
     try:
-        config = validate_connection(json.loads(decrypt(source.encrypted_connection)))
+        config = connection_config(source)
         validate_mapping(source.mapping)
         connection = psycopg2.connect(**config, connect_timeout=5,
             options='-c statement_timeout=5000 -c lock_timeout=1000 -c idle_in_transaction_session_timeout=10000 -c default_transaction_read_only=on')
