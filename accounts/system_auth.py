@@ -134,6 +134,9 @@ def authenticate_system(request, token):
     # 先做系统限流，再查询/创建用户映射，不能靠不停换外部用户绕过限制。
     throttle_client(request, client)
     authorize_route(request, client)
+    external_id = request.headers.get('X-External-User-Id', '')
+    if not external_id or len(external_id) > 128 or external_id.strip() != external_id or any(ord(c) < 32 for c in external_id):
+        raise PermissionDenied('需要有效的 X-External-User-Id。')
     binding = None
     target_tenant_id = client.tenant_id
     if client.identity_source_id:
@@ -141,16 +144,19 @@ def authenticate_system(request, token):
         bindings = IdentityTenantBinding.objects.select_related('source', 'tenant').filter(
             source_id=client.identity_source_id, is_active=True)
         # 当前系统绑定是默认身份范围；旧版绑定仍须显式提供范围。
-        binding = (bindings.filter(external_tenant_id=external_tenant).first() if external_tenant
-                   else bindings.filter(tenant_id=client.tenant_id).first())
-        if binding is None or client.identity_source.owner_tenant_id != client.tenant_id:
+        if client.identity_source.owner_tenant_id != client.tenant_id:
+            raise PermissionDenied('需要有效的外部业务租户。')
+        if client.identity_source.multi_tenant:
+            from .identity_tenants import resolve_binding
+            binding = resolve_binding(client.identity_source, external_tenant, external_id)
+        else:
+            binding = (bindings.filter(external_tenant_id=external_tenant).first() if external_tenant
+                       else bindings.filter(tenant_id=client.tenant_id).first())
+        if binding is None:
             raise PermissionDenied('需要有效的外部业务租户。')
         target_tenant_id = binding.tenant_id
     if request.headers.get('Tenant-Id') not in (None, str(target_tenant_id)):
         raise PermissionDenied('接入系统不能切换租户。')
-    external_id = request.headers.get('X-External-User-Id', '')
-    if not external_id or len(external_id) > 128 or external_id.strip() != external_id or any(ord(c) < 32 for c in external_id):
-        raise PermissionDenied('需要有效的 X-External-User-Id。')
     if binding:
         from .identity_sources import external_context
         external_context(binding, external_id)

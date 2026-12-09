@@ -102,7 +102,8 @@ def schema_document():
             'description': '原系统中稳定的真实用户标识，不得包含首尾空白或控制字符。',
             'schema': {'type': 'string', 'maxLength': 128}}
     tenant = {'name': 'X-External-Tenant-Id', 'in': 'header', 'required': False,
-              'description': '仅绑定外部身份源时必填，使用登记的原系统租户标识。', 'schema': {'type': 'string'}}
+              'description': '多租户身份目录必填，传原系统租户 ID；与 X-External-User-Id 一起复核用户所属租户。首次使用有效的新租户时自动登记，不能省略后回退到运维租户。旧版单租户凭证可省略。',
+              'schema': {'type': 'string', 'maxLength': 128}}
     response_headers = {'X-Request-ID': {'description': '本次 HTTP 请求追踪 UUID。', 'schema': {'type': 'string', 'format': 'uuid'}}}
 
     def operation(path, method, title, group, scope, data=None, body=None, status='200', description='', parameters=()):

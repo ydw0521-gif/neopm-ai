@@ -21,7 +21,7 @@ def usage(source):
 
 
 def revision(source):
-    values = [source.name, source.is_active, source.is_deleted, source.data_source_id,
+    values = [source.name, source.is_active, source.is_deleted, source.data_source_id, source.multi_tenant,
         source.encrypted_connection, source.mapping,
         list(source.bindings.order_by('pk').values_list('pk', 'tenant_id', 'external_tenant_id', 'is_active')), usage(source)]
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()

@@ -65,9 +65,14 @@ class IdentitySource(models.Model):
     is_active = models.BooleanField(default=True)
     is_deleted = models.BooleanField(default=False)
     data_source_id = models.PositiveBigIntegerField(null=True, blank=True)
+    multi_tenant = models.BooleanField(default=False)
     encrypted_connection = models.TextField()
     mapping = models.JSONField(default=dict)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['multi_tenant'],
+            condition=models.Q(multi_tenant=True, is_deleted=False), name='accounts_one_multi_directory')]
 
 
 class IdentityTenantBinding(models.Model):

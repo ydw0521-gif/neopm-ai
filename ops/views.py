@@ -167,9 +167,12 @@ class TenantListView(SafeOpsView):
         Tenant = apps.get_model(settings.AI_TENANT_MODEL)
         queryset = Tenant.objects.all().order_by('pk')
         if query:
-            conditions = Q(name__icontains=query)
+            conditions = Q(name__icontains=query) | Q(identity_binding__external_tenant_id__icontains=query)
             if query.isdigit():
                 conditions |= Q(pk=int(query))
             queryset = queryset.filter(conditions)
-        return Response({'result': '1', 'data': {'items': list(queryset.values('id', 'name', 'is_active')[:100]),
+        items = [{'id': row['id'], 'name': row['name'], 'is_active': row['is_active'],
+            'external_tenant_id': row['identity_binding__external_tenant_id']}
+            for row in queryset.values('id', 'name', 'is_active', 'identity_binding__external_tenant_id')[:100]]
+        return Response({'result': '1', 'data': {'items': items,
             'has_more': queryset.count() > 100}})

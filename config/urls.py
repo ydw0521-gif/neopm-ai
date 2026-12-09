@@ -14,6 +14,7 @@ urlpatterns = [
     path('api/integration/identity-data-sources/', identities.IdentityDataSourcesView.as_view()),
     path('api/integration/identity-sources/', identities.SourcesView.as_view()),
     path('api/integration/identity-sources/<uuid:source_id>/', identities.SourceView.as_view()),
+    path('api/integration/identity-sources/<uuid:source_id>/sync-tenants/', identities.SyncTenantsView.as_view()),
     path('api/integration/identity-sources/<uuid:source_id>/bindings/', identities.BindingsView.as_view()),
     path('api/integration/identity-sources/<uuid:source_id>/bindings/<int:binding_id>/', identities.BindingView.as_view()),
     path('api/integration/roles/', identities.RolesView.as_view()),

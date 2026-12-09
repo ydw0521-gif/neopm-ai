@@ -46,6 +46,8 @@ def mapping_fields(value):
         fields['organizations'] = ('id', 'tenant_id', 'name')
         if isinstance(org, dict) and 'parent_id' in org:
             fields['organizations'] += ('parent_id',)
+    if isinstance(value.get('tenants'), dict) and 'name' in value['tenants']:
+        fields['tenants'] += ('name',)
     return fields
 
 
@@ -185,6 +187,33 @@ def validate_configuration(binding):
                 sql.SQL(', ').join(identifier(entry[field]) for field in fields),
                 table_identifier(entry['table']), identifier(entry[scope_field]))
             cursor.execute(query, [binding.external_tenant_id])
+
+
+def tenant_catalog(source):
+    """Read the original system's tenants; no users or role data cross this boundary."""
+    fields = ['id', 'name'] if 'name' in source.mapping['tenants'] else ['id']
+    entry = source.mapping['tenants']
+    with directory(source) as cursor:
+        cursor.execute(sql.SQL('SELECT {} FROM {} LIMIT 2001').format(
+            sql.SQL(', ').join(sql.SQL('CAST({} AS text)').format(identifier(entry[field])) for field in fields),
+            table_identifier(entry['table'])))
+        rows = cursor.fetchall()
+    ids = [row[0] for row in rows]
+    if len(rows) >= 2001:
+        raise AIError('identity_directory_capacity', '租户数量超过当前同步上限，请联系管理员。', 503)
+    if len(ids) != len(set(ids)) or any(not value or len(value) > 128 or value.strip() != value
+            or any(ord(char) < 32 for char in value) for value in ids):
+        raise AIError('identity_directory_invalid', '原系统租户编号为空、重复或格式无效。', 503)
+    return [{'id': row[0], 'name': (row[1] or row[0]) if len(row) > 1 else row[0]} for row in rows]
+
+
+def validate_source(source):
+    with directory(source) as cursor:
+        for kind, fields in mapping_fields(source.mapping).items():
+            entry = source.mapping[kind]
+            cursor.execute(sql.SQL('SELECT {} FROM {} LIMIT 0').format(
+                sql.SQL(', ').join(identifier(entry[field]) for field in fields), table_identifier(entry['table'])))
+    return tenant_catalog(source)
 
 
 def binding_for(tenant_id):

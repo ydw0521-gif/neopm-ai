@@ -90,7 +90,7 @@ class ClientInput(serializers.ModelSerializer):
 
     def validate_identity_source(self, value):
         tenant_id = self.context['tenant_id']
-        if value and (value.owner_tenant_id != tenant_id or not value.is_active):
+        if value and ((value.owner_tenant_id != tenant_id and not self.context.get('platform_admin')) or not value.is_active or value.is_deleted):
             raise ValidationError('身份源不属于当前客户或已停用。')
         if self.instance and value != self.instance.identity_source:
             raise ValidationError('接入凭证的身份来源不可更换，请创建新凭证。')
@@ -114,15 +114,18 @@ class ManageClientsView(APIView):
         self.tenant_id = tenant_for(request.user, request.headers.get('Tenant-Id'))
 
     def get(self, request):
-        return Response(ClientInput(IntegrationClient.objects.filter(tenant_id=self.tenant_id), many=True).data)
+        rows = IntegrationClient.objects.all() if request.user.is_superuser else IntegrationClient.objects.filter(tenant_id=self.tenant_id)
+        return Response(ClientInput(rows, many=True).data)
 
     def post(self, request):
-        serializer = ClientInput(data=request.data, context={'tenant_id': self.tenant_id})
+        serializer = ClientInput(data=request.data, context={'tenant_id': self.tenant_id, 'platform_admin': request.user.is_superuser})
         serializer.is_valid(raise_exception=True)
         with transaction.atomic():
-            client = serializer.save(tenant_id=self.tenant_id, scopes=serializer.validated_data.get('scopes', DEFAULT_SCOPES.copy()))
+            source = serializer.validated_data.get('identity_source')
+            client = serializer.save(tenant_id=source.owner_tenant_id if source else self.tenant_id,
+                scopes=serializer.validated_data.get('scopes', DEFAULT_SCOPES.copy()))
             secret = rotate(client)
-        emit('integration.created', message='已登记接入系统', tenant_id=self.tenant_id, client_id=str(client.pk))
+        emit('integration.created', message='已登记接入系统', tenant_id=client.tenant_id, client_id=str(client.pk))
         response = Response({**ClientInput(client).data, 'client_secret': secret}, status=201)
         response['Cache-Control'] = 'no-store'
         return response
@@ -134,7 +137,9 @@ class ClientView(ManageClientsView):
         return Response(ClientInput(client).data)
 
     def get_client(self, client_id, lock=False):
-        rows = IntegrationClient.objects.filter(pk=client_id, tenant_id=self.tenant_id)
+        rows = IntegrationClient.objects.filter(pk=client_id)
+        if not self.request.user.is_superuser:
+            rows = rows.filter(tenant_id=self.tenant_id)
         client = (rows.select_for_update() if lock else rows).first()
         if client is None:
             from rest_framework.exceptions import NotFound
@@ -149,13 +154,14 @@ class ClientView(ManageClientsView):
         with transaction.atomic():
             client = self.get_client(client_id, True)
             self.check_unmanaged(client)
-            serializer = ClientInput(client, data=request.data, partial=True, context={'tenant_id': self.tenant_id})
+            serializer = ClientInput(client, data=request.data, partial=True,
+                context={'tenant_id': self.tenant_id, 'platform_admin': request.user.is_superuser})
             serializer.is_valid(raise_exception=True)
             # 停用时推进版本：日后重新启用也不恢复旧令牌。
             if serializer.validated_data.get('is_active') is False and client.is_active:
                 client.credential_version += 1
             serializer.save()
-        emit('integration.updated', message='已更新接入系统权限或限制', tenant_id=self.tenant_id, client_id=str(client.pk))
+        emit('integration.updated', message='已更新接入系统权限或限制', tenant_id=client.tenant_id, client_id=str(client.pk))
         return Response(ClientInput(client).data)
 
     def post(self, request, client_id):
@@ -173,7 +179,7 @@ class RotateView(ClientView):
             client = self.get_client(client_id, True)
             self.check_unmanaged(client)
             secret = rotate(client)
-        emit('integration.rotated', message='已轮换接入系统密钥并撤销旧令牌', tenant_id=self.tenant_id, client_id=str(client.pk))
+        emit('integration.rotated', message='已轮换接入系统密钥并撤销旧令牌', tenant_id=client.tenant_id, client_id=str(client.pk))
         response = Response({'client_id': str(client.pk), 'client_secret': secret})
         response['Cache-Control'] = 'no-store'
         return response
