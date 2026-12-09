@@ -84,7 +84,7 @@ def validate_connection(value):
 
 @contextmanager
 def directory(source):
-    if not source.is_active:
+    if not source.is_active or getattr(source, 'is_deleted', False):
         raise PermissionDenied('身份源已停用。')
     connection = None
     try:
@@ -153,12 +153,31 @@ def external_context_unsaved(binding):
     return external_context(binding)
 
 
+def validate_configuration(binding):
+    """Validate scope and every selected column without loading the directory."""
+    try:
+        external_context_unsaved(binding)
+    except PermissionDenied:
+        raise AIError('identity_scope_invalid', '原系统身份范围不可用，请核对范围编号和启用状态。') from None
+    source = binding.source
+    with directory(source) as cursor:
+        for kind, fields in mapping_fields(source.mapping).items():
+            entry = source.mapping[kind]
+            scope_field = 'id' if kind == 'tenants' else 'tenant_id'
+            query = sql.SQL('SELECT {} FROM {} WHERE CAST({} AS text) = %s LIMIT 1').format(
+                sql.SQL(', ').join(identifier(entry[field]) for field in fields),
+                table_identifier(entry['table']), identifier(entry[scope_field]))
+            cursor.execute(query, [binding.external_tenant_id])
+
+
 def binding_for(tenant_id):
     return IdentityTenantBinding.objects.select_related('source', 'tenant').filter(tenant_id=tenant_id).first()
 
 
 def role_catalog(tenant_id):
     binding = binding_for(tenant_id)
+    if binding and getattr(binding.source, 'is_deleted', False):
+        return []
     if binding:
         return external_context(binding, include_roles=True)
     return [{'id': str(role.pk), 'name': role.name}
@@ -167,6 +186,8 @@ def role_catalog(tenant_id):
 
 def role_ids(user, tenant_id):
     binding = binding_for(tenant_id)
+    if binding and getattr(binding.source, 'is_deleted', False):
+        return set()
     if binding:
         from .system_auth import identity_for
         identity = identity_for(user)
@@ -185,7 +206,7 @@ def source_key(tenant_id):
 
 def organization_catalog(tenant_id):
     binding = binding_for(tenant_id)
-    if not binding or 'organizations' not in binding.source.mapping:
+    if not binding or getattr(binding.source, 'is_deleted', False) or 'organizations' not in binding.source.mapping:
         return []
     external_context(binding)
     source = binding.source
@@ -210,7 +231,7 @@ def organization_catalog(tenant_id):
 
 def organization_ids(user, tenant_id):
     binding = binding_for(tenant_id)
-    if not binding or 'organizations' not in binding.source.mapping:
+    if not binding or getattr(binding.source, 'is_deleted', False) or 'organizations' not in binding.source.mapping:
         return set()
     from .system_auth import identity_for
     identity = identity_for(user)

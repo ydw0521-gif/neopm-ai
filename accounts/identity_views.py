@@ -1,5 +1,6 @@
 """身份源、业务租户映射和本地角色的管理 API。"""
 import json
+from copy import copy
 
 from django.db import transaction
 from django.db.models import Q
@@ -11,11 +12,15 @@ from ai.errors import AIError
 from ai.strict_serializers import StrictSerializer
 from ai.views import AIView, response
 from . import identity_sources as directory
+from . import identity_lifecycle as lifecycle
 from .models import IdentitySource, IdentityTenantBinding, LocalRole, Tenant, User
 
 
 class SourceInput(StrictSerializer):
     name = serializers.CharField(max_length=100)
+    external_tenant_id = serializers.CharField(max_length=128, required=False, write_only=True)
+    confirm_reset = serializers.BooleanField(required=False, write_only=True)
+    source_revision = serializers.CharField(max_length=64, required=False, write_only=True)
     connection = serializers.JSONField(write_only=True, required=False)
     data_source_id = serializers.IntegerField(min_value=1, required=False, write_only=True)
     data_source_revision = serializers.IntegerField(min_value=1, required=False, write_only=True)
@@ -24,6 +29,8 @@ class SourceInput(StrictSerializer):
     password = serializers.CharField(max_length=2048, trim_whitespace=False, write_only=True, required=False)
 
     def validate(self, attrs):
+        if not self.partial and 'external_tenant_id' not in attrs:
+            raise ValidationError('请填写原系统身份范围编号，验证成功后配置直接生效。')
         if 'data_source_id' in attrs:
             if 'connection' in attrs or 'password' in attrs:
                 raise ValidationError('选择数据源时无需提交连接或密码。')
@@ -62,6 +69,7 @@ def checked(cls, data, **kwargs):
 
 def source_data(item):
     return {'id': str(item.pk), 'name': item.name, 'is_active': item.is_active,
+            'data_source_id': item.data_source_id, 'source_revision': lifecycle.revision(item), 'usage': lifecycle.usage(item),
             'mapping': directory.validate_mapping(item.mapping), 'has_connection': bool(item.encrypted_connection),
             'bindings': [{'id': row.pk, 'external_tenant_id': row.external_tenant_id,
                           'tenant_id': row.tenant_id, 'is_current_space': row.tenant_id == item.owner_tenant_id,
@@ -89,7 +97,7 @@ def resolve_data_source(values, tenant_id):
     if 'data_source_id' not in values:
         return values
     from ai.insights.models import DataSource
-    source = DataSource.objects.filter(pk=values.pop('data_source_id'), tenant_id=tenant_id, is_enabled=True).first()
+    source = DataSource.objects.filter(pk=values['data_source_id'], tenant_id=tenant_id, is_enabled=True).first()
     if source is None:
         raise NotFound('数据源不存在或已停用。')
     if values.pop('data_source_revision') != source.revision:
@@ -112,19 +120,45 @@ def resolve_data_source(values, tenant_id):
     return values
 
 
+def validate_and_apply(source, tenant, external_tenant_id):
+    current = IdentityTenantBinding.objects.select_for_update().filter(tenant=tenant).first()
+    if current and current.source_id != source.pk and not current.source.is_deleted:
+        raise AIError('identity_scope_locked', '已生效的身份范围不能直接更换，请先迁移用户身份和授权。')
+    if source.bindings.filter(external_tenant_id=external_tenant_id).exclude(tenant=tenant).exists():
+        raise AIError('identity_legacy_binding', '该身份范围仍被旧空间占用，请先迁移旧空间的身份和授权。')
+    # A fresh object ensures validation uses the candidate configuration, not a DB refresh.
+    candidate = IdentityTenantBinding(source=source, tenant=tenant, external_tenant_id=external_tenant_id)
+    if not source.is_active:
+        candidate.source = copy(source)
+        candidate.source.is_active = True
+    directory.validate_configuration(candidate)
+    candidate.source = source
+    if current:
+        current.source = source
+        current.external_tenant_id = external_tenant_id
+        current.is_active = True
+        current.save(update_fields=['source', 'external_tenant_id', 'is_active'])
+    else:
+        candidate.save()
+
+
 class SourcesView(DirectoryManageView):
     def get(self, request):
-        return response([source_data(row) for row in IdentitySource.objects.filter(owner_tenant_id=self.tenant_id)])
+        return response([source_data(row) for row in IdentitySource.objects.filter(owner_tenant_id=self.tenant_id, is_deleted=False)])
 
     def post(self, request):
         values = resolve_data_source(checked(SourceInput, request.data), self.tenant_id)
         connection = values.pop('connection')
+        external_tenant_id = values.pop('external_tenant_id')
+        values.pop('confirm_reset', None)
+        values.pop('source_revision', None)
         with transaction.atomic():
-            Tenant.objects.select_for_update().get(pk=self.tenant_id)
-            if IdentitySource.objects.filter(owner_tenant_id=self.tenant_id).exists():
+            tenant = Tenant.objects.select_for_update().get(pk=self.tenant_id)
+            if IdentitySource.objects.filter(owner_tenant_id=self.tenant_id, is_deleted=False).exists():
                 raise ValidationError('当前系统已配置身份来源，请修改现有配置。')
             item = IdentitySource.objects.create(owner_tenant_id=self.tenant_id,
                 encrypted_connection=encrypt(json.dumps(connection)), **values)
+            validate_and_apply(item, tenant, external_tenant_id)
         return response(source_data(item), 201)
 
 
@@ -133,7 +167,7 @@ class SourceView(DirectoryManageView):
         return response(source_data(self.get_source(source_id)))
 
     def get_source(self, source_id, lock=False):
-        rows = IdentitySource.objects.filter(pk=source_id, owner_tenant_id=self.tenant_id)
+        rows = IdentitySource.objects.filter(pk=source_id, owner_tenant_id=self.tenant_id, is_deleted=False)
         item = (rows.select_for_update() if lock else rows).first()
         if item is None:
             raise NotFound('身份源不存在。')
@@ -141,21 +175,33 @@ class SourceView(DirectoryManageView):
 
     def patch(self, request, source_id):
         values = resolve_data_source(checked(SourceInput, request.data, partial=True), self.tenant_id)
+        external_tenant_id = values.pop('external_tenant_id', None)
+        confirmed = values.pop('confirm_reset', False)
+        expected_revision = values.pop('source_revision', None)
+        validate_configuration = external_tenant_id is not None or 'mapping' in values
         with transaction.atomic():
+            tenant = Tenant.objects.select_for_update().get(pk=self.tenant_id)
             item = self.get_source(source_id, lock=True)
-            if item.bindings.exists():
-                previous_mapping = directory.validate_mapping(item.mapping)
-                updated_mapping = values.get('mapping', previous_mapping)
-                if 'organizations' not in previous_mapping and 'organizations' in updated_mapping:
-                    updated_mapping = {key: dict(value) for key, value in updated_mapping.items() if key != 'organizations'}
-                    updated_mapping['users'].pop('organization_id', None)
-                changed = updated_mapping != previous_mapping
-                if 'connection' in values:
-                    previous = json.loads(decrypt(item.encrypted_connection))
-                    changed = changed or any(values['connection'].get(key) != previous.get(key)
-                        for key in ('host', 'port', 'dbname', 'user', 'sslmode'))
-                if changed:
-                    raise ValidationError('已绑定身份目录不能替换数据来源或身份字段；更换前需要显式迁移用户身份和授权。')
+            validate_configuration = validate_configuration or ('connection' in values and item.bindings.filter(tenant=tenant).exists())
+            actual_revision = lifecycle.revision(item)
+            if expected_revision is not None and expected_revision != actual_revision:
+                raise AIError('identity_source_changed', '配置已被其他操作修改，请重新打开配置后再试。', 409)
+            previous_mapping = directory.validate_mapping(item.mapping)
+            updated_mapping = values.get('mapping', previous_mapping)
+            # Adding organizations for the first time does not reinterpret existing grants.
+            if 'organizations' not in previous_mapping and 'organizations' in updated_mapping:
+                updated_mapping = {key: dict(value) for key, value in updated_mapping.items() if key != 'organizations'}
+                updated_mapping['users'].pop('organization_id', None)
+            changed = updated_mapping != previous_mapping
+            if 'connection' in values:
+                previous = json.loads(decrypt(item.encrypted_connection))
+                changed = changed or any(values['connection'].get(key) != previous.get(key)
+                    for key in ('host', 'port', 'dbname', 'user', 'sslmode'))
+            changed = changed or (external_tenant_id is not None and item.bindings.filter(tenant=tenant).exclude(external_tenant_id=external_tenant_id).exists())
+            reset_required = changed and item.bindings.exists()
+            if reset_required and (not confirmed or expected_revision is None):
+                counts = lifecycle.usage(item)
+                raise AIError('identity_reset_required', f"此修改将清除 {counts['bases']} 个知识库、{counts['documents']} 份文档的原角色或组织授权，使 {counts['identities']} 个旧外部身份和 {counts['clients']} 个接口凭证的现有令牌失效。知识库和文档保留，授权需重新选择。确认修改？", 409)
             if 'connection' in values:
                 item.encrypted_connection = encrypt(json.dumps(values.pop('connection')))
             if 'password' in values:
@@ -165,7 +211,34 @@ class SourceView(DirectoryManageView):
             for key, value in values.items():
                 setattr(item, key, value)
             item.save()
+            if validate_configuration:
+                current = directory.binding_for(self.tenant_id)
+                scope = external_tenant_id or (current.external_tenant_id if current and current.source_id == item.pk else None)
+                if scope is None:
+                    raise AIError('identity_scope_required', '请填写原系统身份范围编号。')
+                validate_and_apply(item, tenant, scope)
+            if reset_required:
+                lifecycle.reset_access(item)
         return response(source_data(item))
+
+    def delete(self, request, source_id):
+        class DeleteInput(StrictSerializer):
+            source_revision = serializers.CharField(max_length=64)
+            confirm_reset = serializers.BooleanField()
+        values = checked(DeleteInput, request.data)
+        with transaction.atomic():
+            Tenant.objects.select_for_update().get(pk=self.tenant_id)
+            item = self.get_source(source_id, lock=True)
+            if not values['confirm_reset']:
+                raise AIError('identity_reset_required', '请确认删除身份配置及清除原授权。', 409)
+            if values['source_revision'] != lifecycle.revision(item):
+                raise AIError('identity_source_changed', '配置已变更，请刷新后重新确认删除。', 409)
+            lifecycle.reset_access(item, deleting=True)
+            item.bindings.update(is_active=False)
+            # Retain the inactive reference for old credentials; it cannot become local access.
+            item.is_deleted, item.is_active, item.encrypted_connection = True, False, ''
+            item.save(update_fields=['is_deleted', 'is_active', 'encrypted_connection'])
+        return response({'deleted': True})
 
 
 class BindingsView(SourceView):
@@ -174,8 +247,8 @@ class BindingsView(SourceView):
     def post(self, request, source_id):
         values = checked(BindingInput, request.data)
         with transaction.atomic():
-            source = self.get_source(source_id, lock=True)
             tenant = Tenant.objects.select_for_update().get(pk=self.tenant_id)
+            source = self.get_source(source_id, lock=True)
             if IdentityTenantBinding.objects.filter(tenant=tenant).exists():
                 raise AIError('identity_already_bound', '当前系统已绑定身份目录，不能重复绑定。')
             if source.bindings.filter(external_tenant_id=values['external_tenant_id']).exists():

@@ -113,7 +113,7 @@ def checked(serializer, data, **kwargs):
 
 
 def base_data(base, user):
-    documents = access.allowed_documents(user, base.tenant_id, base.documents.filter(is_deleted=False))
+    documents = base.documents.filter(is_deleted=False)
     return {'id': str(base.pk), 'name': base.name, 'description': base.description,
         **access.policy_data(base),
         'is_enabled': base.is_enabled, 'embedding_id': base.embedding_id,
@@ -282,11 +282,14 @@ class DocumentsView(ManageView):
             page = max(1, int(request.query_params.get('page', 1)))
         except ValueError:
             raise AIError('invalid_page', '页码无效。') from None
-        rows = access.allowed_documents(request.user, self.tenant_id, base.documents.filter(is_deleted=False)).order_by('-updated_at')
+        rows = base.documents.filter(is_deleted=False).order_by('-updated_at')
         query = request.query_params.get('q', '')[:200]
         if query:
             rows = rows.filter(title__icontains=query)
-        return response({'items': [services.document_data(item) for item in rows[(page-1)*20:page*20]],
+        items = list(rows[(page-1)*20:page*20])
+        readable = set(access.allowed_documents(request.user, self.tenant_id,
+            base.documents.filter(pk__in=[item.pk for item in items])).values_list('pk', flat=True))
+        return response({'items': [{**services.document_data(item), 'can_read': item.pk in readable} for item in items],
             'total': rows.count(), 'page': page, 'page_size': 20})
 
     def post(self, request, base_id):

@@ -63,6 +63,8 @@ class IdentitySource(models.Model):
     owner_tenant = models.ForeignKey(Tenant, on_delete=models.PROTECT)
     name = models.CharField(max_length=100)
     is_active = models.BooleanField(default=True)
+    is_deleted = models.BooleanField(default=False)
+    data_source_id = models.PositiveBigIntegerField(null=True, blank=True)
     encrypted_connection = models.TextField()
     mapping = models.JSONField(default=dict)
     created_at = models.DateTimeField(auto_now_add=True)

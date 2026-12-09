@@ -82,6 +82,12 @@ class ClientInput(serializers.ModelSerializer):
                   'burst_per_second', 'max_concurrency', 'max_pending', 'created_at')
         read_only_fields = ('id', 'created_at')
 
+    def validate(self, attrs):
+        source = attrs.get('identity_source', self.instance.identity_source if self.instance else None)
+        if source and source.is_deleted and attrs.get('is_active', self.instance.is_active if self.instance else True):
+            raise ValidationError('此凭证的身份来源已删除，请配置新的身份来源并新建凭证。')
+        return attrs
+
     def validate_identity_source(self, value):
         tenant_id = self.context['tenant_id']
         if value and (value.owner_tenant_id != tenant_id or not value.is_active):
