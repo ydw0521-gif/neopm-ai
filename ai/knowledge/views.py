@@ -136,6 +136,25 @@ class ManageView(AIView):
         services.authorize(request.user, self.tenant_id, True)
 
 
+class TenantsView(ManageView):
+    def get(self, request):
+        from accounts.models import IdentitySource
+        from accounts import identity_sources as directory
+        from ops.permissions import can_switch_tenant
+        sources = IdentitySource.objects.filter(is_deleted=False, is_active=True)
+        if not can_switch_tenant(request.user):
+            sources = sources.filter(bindings__tenant_id=self.tenant_id, bindings__is_active=True)
+        source = sources.order_by('-multi_tenant', 'created_at').first()
+        if source is None:
+            return response([])
+        bindings = source.bindings.filter(is_active=True, tenant__is_active=True)
+        if not can_switch_tenant(request.user):
+            bindings = bindings.filter(tenant_id=self.tenant_id)
+        mapped = dict(bindings.values_list('external_tenant_id', 'tenant_id'))
+        return response([{'id': mapped[row['id']], 'external_tenant_id': row['id'], 'name': row['name']}
+                         for row in directory.tenant_catalog(source) if row['id'] in mapped])
+
+
 class ChunkingPreviewView(ManageView):
     def post(self, request):
         values = checked(ChunkingPreviewInput, request.data)
