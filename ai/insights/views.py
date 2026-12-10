@@ -65,7 +65,7 @@ class OptionsView(InsightView):
         if default:models=models.filter(pk=default)
         return response({'models':list(models.values('id','name')),'default_model_id':default,
             'knowledge_bases':list(allowed_bases(
-                request.user,self.tenant_id,KnowledgeBase.objects.filter(tenant_id=self.tenant_id,is_enabled=True)).values('id','name'))})
+                request.user,self.tenant_id,KnowledgeBase.objects.filter(is_enabled=True)).values('id','name'))})
 
 
 class ProbeView(InsightView):

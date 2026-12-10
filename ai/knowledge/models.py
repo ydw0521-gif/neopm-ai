@@ -18,6 +18,7 @@ class KnowledgeBase(TenantRecord):
     name = models.CharField(max_length=100)
     description = models.CharField(max_length=1000, blank=True)
     is_enabled = models.BooleanField(default=True)
+    is_shared = models.BooleanField(default=False)
     owner_id = models.PositiveBigIntegerField()
     organization_policy = models.JSONField(default=dict, blank=True)
     access_mode = models.CharField(max_length=12, default='all', choices=[('all', '租户内全员'), ('restricted', '指定角色')])

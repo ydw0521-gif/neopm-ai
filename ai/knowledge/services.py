@@ -41,9 +41,12 @@ def authorize(user, tenant_id, manage=False):
 
 def get_base(user, tenant_id, base_id, manage=True):
     authorize(user, tenant_id, manage)
-    base = KnowledgeBase.objects.filter(pk=base_id, tenant_id=tenant_id).first()
+    rows = KnowledgeBase.objects.filter(pk=base_id)
+    base = (rows.filter(tenant_id=tenant_id) if manage else access.allowed_bases(user, tenant_id, rows)).first()
     if base is None:
         raise AIError('knowledge_unavailable', '知识库不存在或无权访问。', 404)
+    if manage and base.is_shared and not access.is_platform_admin(user):
+        raise PermissionDenied('共享知识库仅由平台管理员维护。')
     if not manage and not access.allowed_bases(user, tenant_id, KnowledgeBase.objects.filter(pk=base.pk)).exists():
         raise AIError('knowledge_unavailable', '知识库不存在或无权访问。', 404)
     return base
@@ -56,6 +59,8 @@ def get_document(user, tenant_id, document_id, read=True):
     if document is None or (read and not access.allowed_documents(user, tenant_id,
             KnowledgeDocument.objects.filter(pk=document.pk)).exists()):
         raise AIError('knowledge_unavailable', '文档不存在或无权访问。', 404)
+    if document.base.is_shared and not access.is_platform_admin(user):
+        raise PermissionDenied('共享知识库仅由平台管理员维护。')
     return document
 
 
@@ -270,11 +275,11 @@ def publish(user, tenant_id, version_id, expected_version_id):
 
 
 def visible(tenant_id, user):
-    documents = access.allowed_documents(user, tenant_id, KnowledgeDocument.objects.filter(tenant_id=tenant_id))
+    documents = access.allowed_documents(user, tenant_id, KnowledgeDocument.objects.all())
     return KnowledgeChunk.objects.select_related('version__document__base').filter(
         version__document_id__in=documents.values('pk'),
-        tenant_id=tenant_id, version__tenant_id=tenant_id, version__document__tenant_id=tenant_id,
-        version__document__base__tenant_id=tenant_id, version__status='ready',
+        tenant_id=F('version__tenant_id'), version__tenant_id=F('version__document__tenant_id'),
+        version__document__tenant_id=F('version__document__base__tenant_id'), version__status='ready',
         version__document__base__is_enabled=True, version__document__is_enabled=True,
         version__document__is_deleted=False, version_id=F('version__document__published_version_id'))
 
@@ -315,9 +320,15 @@ def search(user, tenant_id, query, base_id=None, retrieval=None):
     emit('knowledge.search.started', message='开始知识检索', status='running')
     try:
         for embedding_id in embedding_ids:
-            embedding = EmbeddingConfiguration.objects.select_related('configuration').get(pk=embedding_id, tenant_id=tenant_id)
-            vector = vectors_for(embedding, tenant_id, user.pk, [query])[0]
-            ranked.extend(index.ranked(scoped.filter(version__embedding_id=embedding_id), vector, query, bases))
+            authorized = scoped.filter(version__embedding_id=embedding_id)
+            if not authorized.exists():
+                continue
+            embedding = EmbeddingConfiguration.objects.select_related('configuration').get(pk=embedding_id)
+            authorized = authorized.filter(version__tenant_id=embedding.tenant_id)
+            if not authorized.exists():
+                continue
+            vector = vectors_for(embedding, embedding.tenant_id, user.pk, [query])[0]
+            ranked.extend(index.ranked(authorized, vector, query, bases))
         hits = []
         for chunk, score in sorted(ranked, key=lambda item: item[1], reverse=True):
             try:

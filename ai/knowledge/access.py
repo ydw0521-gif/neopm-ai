@@ -35,23 +35,39 @@ def is_platform_admin(user):
 
 def allowed_bases(user, tenant_id, queryset):
     if is_platform_admin(user):
-        return queryset.filter(tenant_id=tenant_id)
+        return queryset.filter(Q(tenant_id=tenant_id) | shared_base_policy())
     roles = role_ids(user, tenant_id)
     grants = KnowledgeBaseGrant.objects.filter(role_id__in=roles, base__tenant_id=tenant_id).values('base_id')
     rows = queryset.filter(tenant_id=tenant_id).filter(Q(access_mode='all') | Q(access_mode='restricted', pk__in=grants))
-    return filter_organizations(user, tenant_id, rows)
+    local = filter_organizations(user, tenant_id, rows)
+    return queryset.filter(Q(pk__in=local.values('pk')) | shared_base_policy())
 
 
 def allowed_documents(user, tenant_id, queryset):
     if is_platform_admin(user):
-        return queryset.filter(tenant_id=tenant_id, base__tenant_id=tenant_id)
+        return queryset.filter(Q(tenant_id=tenant_id, base__tenant_id=tenant_id) | shared_document_policy())
     roles = role_ids(user, tenant_id)
     bases = KnowledgeBaseGrant.objects.filter(role_id__in=roles, base__tenant_id=tenant_id).values('base_id')
     documents = KnowledgeDocumentGrant.objects.filter(role_id__in=roles, document__tenant_id=tenant_id).values('document_id')
     rows = queryset.filter(tenant_id=tenant_id, base__tenant_id=tenant_id).filter(
         Q(base__access_mode='all') | Q(base__access_mode='restricted', base_id__in=bases)
     ).filter(Q(access_mode='inherit') | Q(access_mode='restricted', pk__in=documents))
-    return filter_organizations(user, tenant_id, filter_organizations(user, tenant_id, rows, 'base__organization_policy'))
+    local = filter_organizations(user, tenant_id, filter_organizations(user, tenant_id, rows, 'base__organization_policy'))
+    return queryset.filter(Q(pk__in=local.values('pk')) | shared_document_policy())
+
+
+def shared_base_policy(prefix=''):
+    from accounts.models import Tenant
+    return (Q(**{prefix + 'is_shared': True, prefix + 'is_enabled': True, prefix + 'access_mode': 'all',
+                 prefix + 'tenant_id__in': Tenant.objects.filter(is_active=True).values('pk')})
+            & (Q(**{prefix + 'organization_policy': {}}) | Q(**{prefix + 'organization_policy__mode': 'all'})))
+
+
+def shared_document_policy():
+    # Tenant-specific document grants never carry across tenants, even when IDs match.
+    from django.db.models import F
+    return (shared_base_policy('base__') & Q(tenant_id=F('base__tenant_id'), access_mode='inherit')
+            & (Q(organization_policy={}) | Q(organization_policy__mode='inherit')))
 
 
 def policy_data(item):

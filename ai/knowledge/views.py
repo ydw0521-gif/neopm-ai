@@ -1,7 +1,7 @@
 import base64
 
 from django.db import IntegrityError, transaction
-from django.db.models import Count
+from django.db.models import Count, Q
 from django.http import HttpResponse
 from rest_framework import serializers
 
@@ -35,6 +35,7 @@ class BaseInput(RetrievalInput, Strict):
     name = serializers.CharField(max_length=100)
     description = serializers.CharField(max_length=1000, allow_blank=True, required=False)
     is_enabled = serializers.BooleanField(required=False)
+    is_shared = serializers.BooleanField(required=False)
     embedding_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     chunking_config = serializers.JSONField(required=False)
     access_mode = serializers.ChoiceField(choices=['all', 'restricted'], required=False)
@@ -116,7 +117,7 @@ def base_data(base, user):
     documents = base.documents.filter(is_deleted=False)
     return {'id': str(base.pk), 'name': base.name, 'description': base.description,
         **access.policy_data(base),
-        'is_enabled': base.is_enabled, 'embedding_id': base.embedding_id,
+        'is_enabled': base.is_enabled, 'is_shared': base.is_shared, 'embedding_id': base.embedding_id,
         'chunking_config': normalize_config(base.chunking_config),
         **{key: getattr(base, key) for key in index.RETRIEVAL_FIELDS},
         'document_count': documents.count(),
@@ -138,21 +139,36 @@ class ManageView(AIView):
 
 class TenantsView(ManageView):
     def get(self, request):
-        from accounts.models import IdentitySource
+        from accounts.models import IdentitySource, Tenant
         from accounts import identity_sources as directory
         from ops.permissions import can_switch_tenant
         sources = IdentitySource.objects.filter(is_deleted=False, is_active=True)
         if not can_switch_tenant(request.user):
             sources = sources.filter(bindings__tenant_id=self.tenant_id, bindings__is_active=True)
         source = sources.order_by('-multi_tenant', 'created_at').first()
-        if source is None:
-            return response([])
-        bindings = source.bindings.filter(is_active=True, tenant__is_active=True)
+        items = []
+        if source is not None:
+            bindings = source.bindings.filter(is_active=True, tenant__is_active=True)
+            if not can_switch_tenant(request.user):
+                bindings = bindings.filter(tenant_id=self.tenant_id)
+            mapped = dict(bindings.values_list('external_tenant_id', 'tenant_id'))
+            items = [{'id': mapped[row['id']], 'external_tenant_id': row['id'], 'name': row['name']}
+                     for row in directory.tenant_catalog(source) if row['id'] in mapped]
+        # Older knowledge retains its original partition, including partitions
+        # that have no binding in the new directory. Never reassign customer data.
+        platform_id = source.owner_tenant_id if source else request.user.tenant_id
+        existing = Q(pk__in=KnowledgeBase.objects.values('tenant_id'))
+        if access.is_platform_admin(request.user):
+            existing |= Q(pk=platform_id)
+        historical = Tenant.objects.filter(existing, is_active=True).exclude(
+            pk__in=[row['id'] for row in items]).order_by('pk')
         if not can_switch_tenant(request.user):
-            bindings = bindings.filter(tenant_id=self.tenant_id)
-        mapped = dict(bindings.values_list('external_tenant_id', 'tenant_id'))
-        return response([{'id': mapped[row['id']], 'external_tenant_id': row['id'], 'name': row['name']}
-                         for row in directory.tenant_catalog(source) if row['id'] in mapped])
+            historical = historical.filter(pk=self.tenant_id)
+        items.extend({'id': row.pk, 'external_tenant_id': None,
+                      'name': '平台知识库' if access.is_platform_admin(request.user) and row.pk == platform_id else row.name,
+                      'is_platform': bool(access.is_platform_admin(request.user) and row.pk == platform_id)}
+                     for row in historical)
+        return response(items)
 
 
 class ChunkingPreviewView(ManageView):
@@ -185,6 +201,7 @@ class OptionsView(AIView):
     def get(self, request):
         services.authorize(request.user, self.tenant_id)
         return response({'can_manage': request.user.is_superuser or request.user.has_perm('ai.manage_knowledge'),
+            'can_share': access.is_platform_admin(request.user),
             'identity_source': access.source_key(self.tenant_id),
             'notice': '知识资料按业务租户和文档授权检索；聊天附件不会自动入库。'})
 
@@ -258,6 +275,7 @@ class BasesView(ManageView):
 
     def post(self, request):
         values = checked(BaseInput, request.data)
+        validate_sharing(request.user, KnowledgeBase(tenant_id=self.tenant_id), values)
         validate_embedding(values, self.tenant_id)
         roles = access.validate_policy(KnowledgeBase(tenant_id=self.tenant_id), values, self.tenant_id)
         values.pop('allowed_role_ids', None)
@@ -275,6 +293,16 @@ def validate_embedding(values, tenant_id):
         raise AIError('configuration_unavailable', 'Embedding 配置不存在或不属于当前租户。')
 
 
+def validate_sharing(user, base, values):
+    if ('is_shared' in values or base.is_shared) and not access.is_platform_admin(user):
+        from rest_framework.exceptions import PermissionDenied
+        raise PermissionDenied('仅平台管理员可以配置共享知识库。')
+    if values.get('is_shared', base.is_shared):
+        policy = values.get('organization_policy', base.organization_policy)
+        if values.get('access_mode', base.access_mode) != 'all' or policy.get('mode', 'all') != 'all':
+            raise AIError('invalid_shared_policy', '共享知识库须面向全部组织，不能按某个租户的角色或组织授权。')
+
+
 class BaseView(ManageView):
     def patch(self, request, base_id):
         values = checked(BaseInput, request.data, partial=True)
@@ -283,6 +311,7 @@ class BaseView(ManageView):
         try:
             with transaction.atomic():
                 base = KnowledgeBase.objects.select_for_update().get(pk=base.pk)
+                validate_sharing(request.user, base, values)
                 roles = access.validate_policy(base, values, self.tenant_id)
                 values.pop('allowed_role_ids', None)
                 for key, value in values.items():
@@ -418,7 +447,7 @@ class DownloadView(AIView):
     def get(self, request, chunk_id):
         import base64
         source = services.source(request.user, self.tenant_id, chunk_id)
-        item = KnowledgeVersion.objects.get(pk=source['version_id'], tenant_id=self.tenant_id)
+        item = KnowledgeVersion.objects.get(pk=source['version_id'])
         result = HttpResponse(base64.b64decode(decrypt(item.encrypted_source)), content_type='application/octet-stream')
         result['Content-Disposition'] = 'attachment; filename="knowledge-document' + ('.' + item.filename.rsplit('.', 1)[-1] if '.' in item.filename else '.txt') + '"'
         result['Cache-Control'] = 'private, no-store'
