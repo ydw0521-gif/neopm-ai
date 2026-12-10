@@ -5,6 +5,7 @@ from . import dashboards
 urlpatterns=[
     path('dashboards/',dashboards.BoardsView.as_view()),
     path('dashboards/<uuid:pk>/',dashboards.BoardView.as_view()),
+    path('dashboards/<uuid:pk>/export/',dashboards.BoardExportView.as_view()),
     path('dashboards/<uuid:pk>/cards/',dashboards.CardsView.as_view()),
     path('dashboards/<uuid:pk>/order/',dashboards.OrderView.as_view()),
     path('dashboard-cards/<uuid:pk>/',dashboards.CardView.as_view()),

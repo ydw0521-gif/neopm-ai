@@ -119,6 +119,41 @@ class BoardView(InsightView):
         return response()
 
 
+class BoardExportView(InsightView):
+    """Portable query templates; never execute SQL or include cached business rows."""
+
+    def get(self,request,pk):
+        with transaction.atomic():
+            board=board_for(request.user,self.tenant_id,pk,True)
+            sources={};cards=[]
+            for card in board.cards.select_related('source').order_by('position','id'):
+                visible=card_data(card,request.user,self.tenant_id)
+                result=visible.get('result')
+                if card.source.tenant_id!=self.tenant_id or not result:
+                    raise AIError('dashboard_export_unavailable',f'卡片“{card.title}”不可导出，请重新问数并保存后重试。',409)
+                statement,tables=validate(decrypt(card.encrypted_sql),card.source)
+                form=Presentation(data=card.presentation);form.is_valid(raise_exception=True)
+                presentation=dict(form.validated_data)
+                columns=result.get('columns',[])
+                if not isinstance(columns,list) or not columns or not all(isinstance(c,str) for c in columns) or max(presentation['x'],presentation['y'])>=len(columns):
+                    raise AIError('dashboard_export_unavailable',f'卡片“{card.title}”字段配置已失效，请重新保存。',409)
+                valid_tab(board,card.tab_id)
+                if card.source_id not in sources:
+                    sources[card.source_id]={'key':f'source_{len(sources)+1}','name':card.source.name,
+                        'dialect':'postgresql','schema':card.source.schema}
+                cards.append({'id':str(card.pk),'title':card.title,'tab_id':card.tab_id,
+                    'width':card.width,'position':card.position,'source_key':sources[card.source_id]['key'],
+                    'presentation':presentation,'query':{'sql':statement,'columns':columns,'tables':tables,
+                        'max_rows':200,'timeout_seconds':10}})
+            package={'format':'neopm.dashboard','version':1,'exported_at':timezone.now().isoformat(),
+                'dashboard':{'name':board.name,'description':board.description,'grid_columns':12,
+                    'tabs':[{'id':t['id'],'name':t['name'],'width':t.get('width',12),'height':t.get('height',620)} for t in board.tabs],
+                    'cards':cards},'data_sources':list(sources.values())}
+        result=response(package)
+        result['Cache-Control']='no-store'
+        return result
+
+
 class Presentation(StrictSerializer):
     kind=serializers.ChoiceField(choices=['line','bar','pie','horizontal','table'])
     x=serializers.IntegerField(min_value=0,max_value=59)
