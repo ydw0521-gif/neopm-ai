@@ -44,6 +44,7 @@ class DataQuestion(TenantRecord):
     encrypted_result = models.TextField(blank=True)
     source_revision = models.PositiveIntegerField()
     status = models.CharField(max_length=16, default='running')
+    stage = models.CharField(max_length=32, default='preparing')
     error_code = models.CharField(max_length=80, blank=True)
     error_message = models.CharField(max_length=300, blank=True)
     deadline_at = models.DateTimeField()

@@ -1,6 +1,12 @@
 """旧业务步骤与历史展示兼容映射；新增普通日志无需在此登记。"""
 SCENARIOS = {'contract_extract': '合同信息提取', 'project_summary': '项目跟进总结', 'connection_test': '模型连接测试'}
 STEPS = {
+    'insights.query.started': ('business', 'insights', '开始问数', '开始处理智能问数'),
+    'insights.query.stage': ('business', 'insights', '问数处理进度', '问数处理进度已更新'),
+    'insights.query.succeeded': ('business', 'insights', '问数完成', '智能问数处理完成'),
+    'insights.query.failed': ('business', 'insights', '问数失败', '智能问数处理失败'),
+    'insights.query.expired': ('business', 'insights', '问数超时', '问数等待超时'),
+    'insights.query.summary_failed': ('business', 'insights', '结果解读不可用', '查询数据已保留，结果解读暂不可用'),
     'knowledge.ingest.queued': ('business', 'knowledge', '知识文档等待处理', '知识文档等待处理'),
     'knowledge.ingest.started': ('business', 'knowledge', '开始处理知识文档', '开始处理知识文档'),
     'knowledge.ingest.succeeded': ('business', 'knowledge', '知识文档待发布', '知识文档待发布'),

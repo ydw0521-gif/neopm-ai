@@ -189,7 +189,7 @@ def cancel_task(task):
     return task
 
 
-def invoke(configuration_id, tenant_id, owner_id, prompt, task=None, purpose='analysis', tools=None, embeddings=False, request_options=None, fallback_primary=None, health_scope=None, probe=False):
+def invoke(configuration_id, tenant_id, owner_id, prompt, task=None, purpose='analysis', tools=None, embeddings=False, request_options=None, fallback_primary=None, health_scope=None, probe=False, timeout_seconds=None):
     """锁定系统与模型预留并发槽位，调用模型并统计用量，不限制累计消耗。"""
     ensure_enabled()
     owner = get_user_model().objects.get(pk=owner_id)
@@ -221,6 +221,10 @@ def invoke(configuration_id, tenant_id, owner_id, prompt, task=None, purpose='an
         if purpose == 'health_check' or probe:
             configuration.connect_timeout = min(configuration.connect_timeout, 5)
             configuration.response_timeout = min(configuration.response_timeout, 10)
+        if timeout_seconds is not None:
+            # Optional result interpretation must not hold up already queried data.
+            configuration.connect_timeout = min(configuration.connect_timeout, 5, max(1, timeout_seconds))
+            configuration.response_timeout = min(configuration.response_timeout, max(1, timeout_seconds))
         if request_options:
             for key in ('max_output_tokens', 'json_mode', 'thinking_mode'):
                 setattr(configuration, key, request_options[key])
