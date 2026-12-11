@@ -10,6 +10,7 @@ from ai.strict_serializers import StrictSerializer
 from ai.views import AIView, response
 from . import client, importer, services
 from .data import connection_for
+from .inputs import ImportInput
 
 
 class ConnectionInput(StrictSerializer):
@@ -101,13 +102,6 @@ class FormsView(AIView):
                                          platform_admin=request.user.is_superuser))
 
 
-class ImportInput(StrictSerializer):
-    connection_id = serializers.IntegerField(min_value=1)
-    app_id = serializers.IntegerField(min_value=1)
-    contract_category_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
-    scenario = serializers.CharField(max_length=50, required=False)
-
-
 class ImportView(AIView):
     def post(self, request):
         self.admin()
@@ -120,7 +114,7 @@ class ImportView(AIView):
             if item is None:
                 raise AIError('invalid_scenario', '场景不存在。', 404)
         candidate = importer.preview(connection_for(self.tenant_id, values['connection_id']), self.tenant_id,
-                                     values['app_id'], values.get('contract_category_id'),
+                                     values['table'], values['columns'], values.get('details'),
                                      platform_admin=request.user.is_superuser)
         if item:
             # 提取说明保留管理员补充；业务定义变化完整展示，不能静默覆盖。

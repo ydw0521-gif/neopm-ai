@@ -111,6 +111,10 @@ def extraction_result(definition, values, tenant_id):
     connection = connection_for(tenant_id, workflow['connection_id'])
     if connection.revision != workflow['connection_revision'] or connection.data_source.revision != workflow['source_revision']:
         raise AIError('business_config_changed', '业务连接已变更，请按新配置重新提交任务。', 409)
-    tenant = external_tenant(tenant_id, connection.data_source)
+    def needs_reference_lookup(fields):
+        return any(field['type'] == 'reference' or needs_reference_lookup(field.get('children', [])) for field in fields)
+
+    # 普通字段和主从表结构只做提取；配置了资料匹配时才需要原系统租户身份。
+    tenant = external_tenant(tenant_id, connection.data_source) if needs_reference_lookup(definition['schema']) else None
     values, matches, issues = match_fields(definition['schema'], values, connection.data_source, tenant)
     return {'fields': values, 'matches': matches, 'issues': issues, 'status': 'awaiting_confirmation'}

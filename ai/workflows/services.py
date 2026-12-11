@@ -20,7 +20,9 @@ from .schema import field_definitions, values_for, payload_for
 def workflow_config(value, tenant_id, fields, *, platform_admin=False):
     if value == {}:
         return {}
+    # 旧版本标识仅保留兼容，后续处理不再据此查询固定业务表。
     allowed = {'connection_id', 'connection_revision', 'source_revision', 'app_id', 'contract_category_id',
+               'table', 'columns', 'details',
                'create_path', 'unresolved', 'import_fingerprint'}
     if not isinstance(value, dict) or set(value) - allowed or type(value.get('connection_id')) is not int:
         raise ValidationError('业务执行配置无效。')
@@ -29,6 +31,16 @@ def workflow_config(value, tenant_id, fields, *, platform_admin=False):
     if not platform_admin:
         external_tenant(tenant_id, source)
     result = dict(value)
+    if any(key in result for key in ('table', 'columns', 'details')):
+        from .inputs import TableInput, DetailInput
+        from .importer import selected_table
+        selection = TableInput(data={key: result[key] for key in ('table', 'columns') if key in result})
+        selection.is_valid(raise_exception=True)
+        selected_table(source, **selection.validated_data)
+        detail_input = DetailInput(data=result.get('details', []), many=True)
+        detail_input.is_valid(raise_exception=True)
+        for detail in detail_input.validated_data:
+            selected_table(source, detail['table'], detail['columns'])
     if result.get('create_path'):
         client.relative_path(result['create_path'])
     if not isinstance(result.get('unresolved', []), list) or any(not isinstance(v, str) for v in result.get('unresolved', [])):
@@ -150,7 +162,7 @@ def execute(execution, user, token):
             execution.status = 'succeeded'
             execution.result = {'id': body['data']['id']}
         else:
-            # 当前原系统接口可能先保存合同、再保存扩展字段，失败也可能部分落库。
+            # 业务接口失败时也可能已保存部分数据，不能自动重复新增。
             execution.status = 'unknown'
             execution.error_code = 'business_result_unconfirmed'
             message = body.get('client_msg') or body.get('message') or '请核实原系统执行结果。'
