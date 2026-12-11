@@ -9,3 +9,6 @@ __pycache__/
 
 # Local-only test suites and smoke checks.
 /local_tests/
+
+# Existing local parser samples; new test fixtures belong in local_tests/.
+/samples/
