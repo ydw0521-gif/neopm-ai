@@ -147,7 +147,8 @@ class CustomScenarioSerializer(StrictSerializer):
         if workflow:
             from .workflows.services import workflow_config
             attrs['workflow'] = workflow_config(workflow, self.context['tenant_id'],
-                attrs.get('output_fields', current.output_fields if current else []))
+                attrs.get('output_fields', current.output_fields if current else []),
+                platform_admin=self.context.get('platform_admin', False))
         elif 'workflow' in attrs and attrs['workflow'] != {}:
             raise serializers.ValidationError('业务配置必须是对象。')
         return attrs

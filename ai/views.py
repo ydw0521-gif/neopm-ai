@@ -205,7 +205,8 @@ class ScenarioListView(AIView):
 
     def post(self, request):
         self.admin()
-        serializer = CustomScenarioSerializer(data=request.data, context={'tenant_id': self.tenant_id})
+        serializer = CustomScenarioSerializer(data=request.data,
+            context={'tenant_id': self.tenant_id, 'platform_admin': request.user.is_superuser})
         serializer.is_valid(raise_exception=True)
         if 'scenario' not in serializer.validated_data:
             raise ValidationError({'scenario': ['请输入场景标识。']})
@@ -256,7 +257,7 @@ class CustomScenarioView(AIView):
             if item is None:
                 raise AIError('invalid_scenario', '自定义场景不存在。', 404)
             serializer = CustomScenarioSerializer(data=request.data, partial=True,
-                context={'tenant_id': self.tenant_id, 'instance': item})
+                context={'tenant_id': self.tenant_id, 'instance': item, 'platform_admin': request.user.is_superuser})
             serializer.is_valid(raise_exception=True)
             changes = serializer.validated_data
             expected = changes.pop('expected_version', None)

@@ -17,7 +17,7 @@ from .data import connection_for, external_tenant, match_fields, catalog_table
 from .schema import field_definitions, values_for, payload_for
 
 
-def workflow_config(value, tenant_id, fields):
+def workflow_config(value, tenant_id, fields, *, platform_admin=False):
     if value == {}:
         return {}
     allowed = {'connection_id', 'connection_revision', 'source_revision', 'app_id', 'contract_category_id',
@@ -26,7 +26,8 @@ def workflow_config(value, tenant_id, fields):
         raise ValidationError('业务执行配置无效。')
     connection = connection_for(tenant_id, value['connection_id'])
     source = connection.data_source
-    external_tenant(tenant_id, source)
+    if not platform_admin:
+        external_tenant(tenant_id, source)
     result = dict(value)
     if result.get('create_path'):
         client.relative_path(result['create_path'])

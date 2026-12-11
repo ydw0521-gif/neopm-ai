@@ -35,19 +35,21 @@ def catalog_table(source, table, columns):
     return meta
 
 
-def rows(source, table, columns, tenant_id, *, filters=None, tenant_column='tenant_id', global_column=None, limit=501):
+def rows(source, table, columns, tenant_id, *, filters=None, tenant_column='tenant_id', global_column=None, limit=501,
+         all_tenants=False):
     filters = filters or {}
     catalog_table(source, table, [*columns, tenant_column, *filters, *([global_column] if global_column else [])])
-    conditions = [sql.SQL('CAST({} AS text) = %s').format(sql.Identifier(tenant_column))]
-    params = [str(tenant_id)]
-    if global_column:
+    # 跨租户读取仅供平台管理员导入表单配置，运行时资料查询仍使用默认租户过滤。
+    conditions = [] if all_tenants else [sql.SQL('CAST({} AS text) = %s').format(sql.Identifier(tenant_column))]
+    params = [] if all_tenants else [str(tenant_id)]
+    if global_column and not all_tenants:
         conditions[0] = sql.SQL('({} OR {} = TRUE)').format(conditions[0], sql.Identifier(global_column))
     for key, value in filters.items():
         conditions.append(sql.SQL('{} = %s').format(sql.Identifier(key)))
         params.append(value)
     query = sql.SQL('SELECT {} FROM {}.{} WHERE {} ORDER BY {} LIMIT %s').format(
         sql.SQL(', ').join(map(sql.Identifier, columns)), sql.Identifier(source.schema), sql.Identifier(table),
-        sql.SQL(' AND ').join(conditions), sql.Identifier(columns[0]))
+        sql.SQL(' AND ').join(conditions) if conditions else sql.SQL('TRUE'), sql.Identifier(columns[0]))
     with database.connect(source) as conn, conn.cursor() as cursor:
         cursor.execute(query, [*params, limit])
         values = cursor.fetchall()

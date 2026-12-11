@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+from functools import partial
 from rest_framework.exceptions import ValidationError
 
 from ai.errors import AIError
@@ -18,11 +19,12 @@ def optional_filters(source, table):
     return {key: False for key in ('is_delete',) if key in columns}
 
 
-def catalog(connection, tenant_id):
+def catalog(connection, tenant_id, *, platform_admin=False):
     source = connection.data_source
-    tenant = external_tenant(tenant_id, source)
+    tenant = None if platform_admin else external_tenant(tenant_id, source)
     return rows(source, 'app_list', ['id', 'name', 'object_type'], tenant,
-                filters={**optional_filters(source, 'app_list'), 'is_active': True}, global_column='is_global')
+                filters={**optional_filters(source, 'app_list'), 'is_active': True}, global_column='is_global',
+                all_tenants=platform_admin)
 
 
 def infer_reference(source, table, column):
@@ -46,16 +48,17 @@ def source_reference(source, table, filters=None):
     return config
 
 
-def preview(connection, tenant_id, app_id, category_id=None):
+def preview(connection, tenant_id, app_id, category_id=None, *, platform_admin=False):
     source = connection.data_source
-    tenant = external_tenant(tenant_id, source)
-    apps = rows(source, 'app_list', ['id', 'name', 'object_type'], tenant,
+    tenant = None if platform_admin else external_tenant(tenant_id, source)
+    read_rows = partial(rows, all_tenants=platform_admin)
+    apps = read_rows(source, 'app_list', ['id', 'name', 'object_type'], tenant,
                 filters={'id': app_id, 'is_active': True, **optional_filters(source, 'app_list')}, global_column='is_global')
     if len(apps) != 1:
         raise AIError('business_form_missing', '原系统表单不存在或不可用。', 404)
-    relations = rows(source, 'app_list_relation', ['id', 'name', 'relation_type', 'db_table', 'parent_id'], tenant,
+    relations = read_rows(source, 'app_list_relation', ['id', 'name', 'relation_type', 'db_table', 'parent_id'], tenant,
                      filters={'app_id': app_id, **optional_filters(source, 'app_list_relation')}, global_column='is_global')
-    entries = rows(source, 'app_list_field', ['id', 'app_list_relation_id', 'field_name', 'field_type',
+    entries = read_rows(source, 'app_list_field', ['id', 'app_list_relation_id', 'field_name', 'field_type',
         'interface_field', 'interface_field_name', 'notes', 'is_required', 'object_type', 'object_type_filter',
         'choices', 'filter_field_name', 'filter_value', 'is_pc_bill', 'is_mobile_bill', 'is_calculate'], tenant,
         filters={'app_id': app_id, **optional_filters(source, 'app_list_field')}, global_column='is_global')
@@ -147,7 +150,7 @@ def preview(connection, tenant_id, app_id, category_id=None):
             raise AIError('business_category_invalid', '合同表单需配置合同类型关联字段后才能导入扩展字段。', 409)
         category_fields[0]['required'] = True
         category_fields[0]['reference']['filters']['id'] = category_id
-        extras = rows(source, 'contract_field', ['id', 'name', 'key', 'type', 'is_required', 'base_data_model'], tenant,
+        extras = read_rows(source, 'contract_field', ['id', 'name', 'key', 'type', 'is_required', 'base_data_model'], tenant,
                       filters={'contract_category_id': category_id, 'is_active': True})
         children = []
         for extra in extras:

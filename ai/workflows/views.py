@@ -97,7 +97,8 @@ class FormsView(AIView):
             pk = int(request.query_params.get('connection_id', ''))
         except (ValueError, TypeError):
             raise ValidationError('请选择业务连接。') from None
-        return response(importer.catalog(connection_for(self.tenant_id, pk), self.tenant_id))
+        return response(importer.catalog(connection_for(self.tenant_id, pk), self.tenant_id,
+                                         platform_admin=request.user.is_superuser))
 
 
 class ImportInput(StrictSerializer):
@@ -119,7 +120,8 @@ class ImportView(AIView):
             if item is None:
                 raise AIError('invalid_scenario', '场景不存在。', 404)
         candidate = importer.preview(connection_for(self.tenant_id, values['connection_id']), self.tenant_id,
-                                     values['app_id'], values.get('contract_category_id'))
+                                     values['app_id'], values.get('contract_category_id'),
+                                     platform_admin=request.user.is_superuser)
         if item:
             # 提取说明保留管理员补充；业务定义变化完整展示，不能静默覆盖。
             def retain_descriptions(previous, incoming):
