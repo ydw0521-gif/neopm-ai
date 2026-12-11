@@ -59,11 +59,20 @@ def messages(code, sources, definition=None):
     if code not in SCENARIOS:
         system += ('JSON 对象的键必须与 output_schema 中的 key 完全一致。'
                    '使用指定 JSON 类型：string 为字符串，number 为数值，boolean 为布尔值，'
-                   'string_list 为字符串数组。资料不足时对应字段填 null。'
+                   'string_list 为字符串数组；integer 为整数，date 为 YYYY-MM-DD 日期，'
+                   'object 为按 children 定义的对象，object_list 为按 children 定义的明细对象数组。'
+                   'reference 只提取资料名称，禁止生成数据库 ID。'
+                   '资料不足时对应字段填 null，不使用必填要求编造内容。'
                    '字段 label 是显示名称，description 是该字段的取值要求。')
     system += definition['instruction']
+    schema = definition['schema']
+    if code not in SCENARIOS:
+        def model_fields(fields):
+            return [{**{key: field[key] for key in ('key', 'label', 'type', 'description', 'choices') if key in field},
+                     **({'children': model_fields(field['children'])} if field.get('children') else {})} for field in fields]
+        schema = model_fields(schema)
     return [{'role': 'system', 'content': system}, {'role': 'user', 'content': json.dumps(
-        {'output_schema': definition['schema'], 'sources': sources}, ensure_ascii=False)}]
+        {'output_schema': schema, 'sources': sources}, ensure_ascii=False)}]
 
 
 def invalid(reason=None):
@@ -153,35 +162,18 @@ def normalized(field, raw):
 
 
 def custom_output(content, fields):
-    from math import isfinite
-
     from .contracts.output import reject_constant, unique_object
 
     try:
         output = json.loads(content, object_pairs_hook=unique_object, parse_constant=reject_constant)
     except (ValueError, TypeError, RecursionError):
         invalid()
-    expected = {field['key'] for field in fields}
-    if not isinstance(output, dict) or output.keys() - expected:
-        invalid('模型输出包含未配置的字段，或不是 JSON 对象。')
-
-    result = {}
-    for field in fields:
-        key = field['key']
-        value = output.get(key)
-        if value is not None:
-            field_type = field['type']
-            if field_type == 'string':
-                value = bounded_string(value)
-            elif field_type == 'string_list':
-                value = string_list(value)
-            elif field_type == 'boolean':
-                if type(value) is not bool:
-                    invalid()
-            elif type(value) not in (int, float) or (type(value) is float and not isfinite(value)):
-                invalid()
-        result[key] = value
-    return result
+    from .workflows.schema import values_for
+    from rest_framework.exceptions import ValidationError
+    try:
+        return values_for(fields, output, extraction=True)
+    except ValidationError:
+        invalid('模型输出不符合场景字段类型或明细结构。')
 
 
 def validate_output(code, content, sources, definition=None):

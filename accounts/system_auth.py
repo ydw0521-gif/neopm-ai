@@ -11,7 +11,7 @@ from rest_framework_simplejwt.tokens import Token
 from ops.events import emit
 from .rate_limits import consume, redis_connection
 
-SCOPES = ('analysis', 'agent', 'knowledge', 'contracts:write')
+SCOPES = ('analysis', 'agent', 'knowledge', 'contracts:write', 'scenarios:execute')
 DEFAULT_SCOPES = ['analysis', 'agent', 'knowledge']
 
 
@@ -103,6 +103,13 @@ def authorize_route(request, client):
             scope = 'analysis'
         elif name == 'DraftConfirmView':
             scope = 'contracts:write'
+    elif module == 'ai.workflows.views':
+        if name == 'ConfirmationView' or (name == 'ExecutionView' and method == 'POST'):
+            scope = 'scenarios:execute'
+            if 'analysis' not in client.scopes:
+                raise PermissionDenied('业务执行还需要分析能力授权。')
+        elif name == 'ExecutionView' and method in ('GET', 'HEAD', 'OPTIONS'):
+            scope = 'analysis'
     elif module == 'ai.knowledge.views' and name in ('OptionsView', 'QueryView', 'SourceView', 'DownloadView'):
         scope = 'knowledge'
     if not scope or scope not in client.scopes:

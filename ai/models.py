@@ -67,12 +67,14 @@ class ScenarioSetting(TenantRecord):
     name = models.CharField(max_length=100, blank=True)
     instruction = models.TextField(blank=True)
     output_fields = models.JSONField(default=list)
+    workflow = models.JSONField(default=dict, blank=True)
     version = models.PositiveIntegerField(default=1)
 
     def definition(self):
         return {
             'name': self.name, 'version': self.version, 'object_types': [],
             'schema': self.output_fields, 'instruction': self.instruction,
+            'workflow': self.workflow,
         }
 
     class Meta:
@@ -115,6 +117,38 @@ class AnalysisTask(TenantRecord):
         ordering = ['-created_at']
         constraints = [models.UniqueConstraint(
             fields=['tenant_id', 'owner_id', 'scenario', 'idempotency_key'], name='ai_task_idempotency')]
+
+
+class BusinessConnection(TenantRecord):
+    """复用数据源的业务连接；只保存接口位置，不保存外部用户 Token。"""
+    name = models.CharField(max_length=100)
+    data_source = models.ForeignKey('ai.DataSource', on_delete=models.PROTECT)
+    base_url = models.URLField(max_length=500, blank=True)
+    verify_path = models.CharField(max_length=300, default='/api/token/verify')
+    is_enabled = models.BooleanField(default=True)
+    revision = models.PositiveIntegerField(default=1)
+
+    class Meta:
+        db_table = 'ai_business_connection'
+        constraints = [models.UniqueConstraint(fields=['tenant_id', 'name'], name='ai_business_connection_name')]
+
+
+class ScenarioExecution(TenantRecord):
+    """确认和业务执行记录。未知结果不重放，不承诺跨系统事务。"""
+    task = models.OneToOneField(AnalysisTask, on_delete=models.PROTECT, related_name='business_execution')
+    status = models.CharField(max_length=24, default='confirmed')
+    input_hash = models.CharField(max_length=64)
+    encrypted_fields = models.TextField()
+    external_user_id = models.CharField(max_length=128)
+    external_tenant_id = models.CharField(max_length=128)
+    result = models.JSONField(default=dict)
+    error_code = models.CharField(max_length=60, blank=True)
+    error_message = models.CharField(max_length=300, blank=True)
+    started_at = models.DateTimeField(null=True)
+    finished_at = models.DateTimeField(null=True)
+
+    class Meta:
+        db_table = 'ai_scenario_execution'
 
 
 class CallAttempt(TenantRecord):

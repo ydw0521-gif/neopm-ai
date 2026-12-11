@@ -3,11 +3,16 @@ from django.urls import path, include
 from . import views
 from . import agent_views as agent
 from .contracts import views as contracts
+from .workflows import views as workflows
 
 app_name = 'ai'
 from .model_host_views import ModelHostsView
 
 urlpatterns = [
+    path('workflow/connections/', workflows.ConnectionsView.as_view(), name='business-connections'),
+    path('workflow/connections/<int:pk>/', workflows.ConnectionView.as_view(), name='business-connection'),
+    path('workflow/forms/', workflows.FormsView.as_view(), name='business-forms'),
+    path('workflow/import/', workflows.ImportView.as_view(), name='business-import'),
     path('insights/', include('ai.insights.urls')),
     path('model-hosts/', ModelHostsView.as_view(), name='model-hosts'),
     path('knowledge/', include('ai.knowledge.urls')),
@@ -25,6 +30,8 @@ urlpatterns = [
     path('scenarios/', views.ScenarioListView.as_view(), name='scenarios'),
     path('tasks/', views.TaskListView.as_view(), name='tasks'),
     path('tasks/<uuid:task_id>/', views.TaskDetailView.as_view(), name='task'),
+    path('tasks/<uuid:task_id>/confirm/', workflows.ConfirmationView.as_view(), name='scenario-confirm'),
+    path('tasks/<uuid:task_id>/execution/', workflows.ExecutionView.as_view(), name='scenario-execution'),
     path('tasks/<uuid:task_id>/cancel/', views.TaskCancelView.as_view(), name='task-cancel'),
     path('tasks/<uuid:task_id>/retry/', views.TaskRetryView.as_view(), name='task-retry'),
     path('usage/', views.UsageView.as_view(), name='usage'),

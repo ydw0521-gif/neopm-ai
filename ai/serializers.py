@@ -111,8 +111,16 @@ class DefaultModelSerializer(StrictSerializer):
 class OutputFieldSerializer(StrictSerializer):
     key = serializers.RegexField(SCENARIO_CODE_PATTERN)
     label = serializers.CharField(max_length=100)
-    type = serializers.ChoiceField(choices=('string', 'number', 'boolean', 'string_list'))
+    type = serializers.ChoiceField(choices=('string', 'number', 'integer', 'boolean', 'string_list', 'date', 'reference', 'object', 'object_list'))
     description = serializers.CharField(max_length=500, required=False, allow_blank=True, default='')
+    required = serializers.BooleanField(required=False)
+    target = serializers.RegexField(SCENARIO_CODE_PATTERN, required=False)
+    reference = serializers.JSONField(required=False)
+    choices = serializers.JSONField(required=False)
+    children = serializers.JSONField(required=False)
+    encoding = serializers.CharField(required=False)
+    item_id = serializers.IntegerField(min_value=1, required=False)
+    value_format = serializers.CharField(required=False)
 
 
 class CustomScenarioSerializer(StrictSerializer):
@@ -121,6 +129,8 @@ class CustomScenarioSerializer(StrictSerializer):
     instruction = serializers.CharField(max_length=2000, allow_blank=True, required=False, default='')
     output_fields = OutputFieldSerializer(many=True, min_length=1)
     is_enabled = serializers.BooleanField(required=False, default=True)
+    workflow = serializers.JSONField(required=False)
+    expected_version = serializers.IntegerField(min_value=1, required=False)
 
     def validate_scenario(self, value):
         if value in SCENARIOS or value == 'business_agent':
@@ -128,9 +138,19 @@ class CustomScenarioSerializer(StrictSerializer):
         return value
 
     def validate_output_fields(self, fields):
-        if len({field['key'] for field in fields}) != len(fields):
-            raise serializers.ValidationError('输出字段名不能重复。')
-        return fields
+        from .workflows.schema import field_definitions
+        return field_definitions(fields)
+
+    def validate(self, attrs):
+        current = self.context.get('instance')
+        workflow = attrs.get('workflow', current.workflow if current else {})
+        if workflow:
+            from .workflows.services import workflow_config
+            attrs['workflow'] = workflow_config(workflow, self.context['tenant_id'],
+                attrs.get('output_fields', current.output_fields if current else []))
+        elif 'workflow' in attrs and attrs['workflow'] != {}:
+            raise serializers.ValidationError('业务配置必须是对象。')
+        return attrs
 
 
 class TaskCreateSerializer(serializers.Serializer):

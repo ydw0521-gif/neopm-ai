@@ -115,7 +115,7 @@ class SourceView(InsightView):
     def delete(self,request,pk):
         self.admin();item=services.source_for(self.tenant_id,pk)
         try:item.delete()
-        except ProtectedError:raise AIError('source_in_use','数据源已有问数记录，请改为停用。',409) from None
+        except ProtectedError:raise AIError('source_in_use','数据源已被使用，请改为停用。',409) from None
         return response()
 
 

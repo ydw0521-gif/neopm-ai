@@ -185,7 +185,8 @@ def scenario_entry(code, definition, setting=None, default_id=None):
             'object_types': definition['object_types'], 'output_schema': definition['schema'],
             'is_enabled': setting.is_enabled if setting else True,
             'configuration_id': default_id or (setting.configuration_id if setting else None),
-            'custom': code not in SCENARIOS, 'instruction': definition['instruction'] if code not in SCENARIOS else ''}
+            'custom': code not in SCENARIOS, 'instruction': definition['instruction'] if code not in SCENARIOS else '',
+            'workflow': definition.get('workflow', {})}
 
 
 class ScenarioListView(AIView):
@@ -204,10 +205,11 @@ class ScenarioListView(AIView):
 
     def post(self, request):
         self.admin()
-        serializer = CustomScenarioSerializer(data=request.data)
+        serializer = CustomScenarioSerializer(data=request.data, context={'tenant_id': self.tenant_id})
         serializer.is_valid(raise_exception=True)
         if 'scenario' not in serializer.validated_data:
             raise ValidationError({'scenario': ['请输入场景标识。']})
+        serializer.validated_data.pop('expected_version', None)
         try:
             with transaction.atomic():
                 item = ScenarioSetting.objects.create(
@@ -253,9 +255,13 @@ class CustomScenarioView(AIView):
                 tenant_id=self.tenant_id, scenario=code).exclude(name='').first()
             if item is None:
                 raise AIError('invalid_scenario', '自定义场景不存在。', 404)
-            serializer = CustomScenarioSerializer(data=request.data, partial=True)
+            serializer = CustomScenarioSerializer(data=request.data, partial=True,
+                context={'tenant_id': self.tenant_id, 'instance': item})
             serializer.is_valid(raise_exception=True)
             changes = serializer.validated_data
+            expected = changes.pop('expected_version', None)
+            if (item.workflow and expected is None) or (expected is not None and expected != item.version):
+                raise AIError('scenario_changed', '场景已变更，请刷新后重新编辑。', 409)
             if 'scenario' in changes:
                 raise ValidationError({'scenario': ['场景标识创建后不可修改。']})
             if any(getattr(item, key) != value for key, value in changes.items() if key != 'is_enabled'):
@@ -308,6 +314,8 @@ class TaskDetailView(AIView):
             task = AnalysisTask.objects.select_for_update().get(pk=task.pk)
             if task.status not in AnalysisTask.TERMINAL:
                 raise AIError('task_active', '请先取消活动任务，完成后再删除。', 409)
+            if hasattr(task, 'business_execution'):
+                raise AIError('business_execution_exists', '任务已有业务确认记录，请保留用于核对执行结果。', 409)
             deleted_id, scenario = str(task.pk), task.scenario
             task.delete()
         logger.info('已删除分析任务 %s', deleted_id, extra={'fields': {'task_id': deleted_id, 'scenario': scenario}})

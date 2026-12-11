@@ -55,6 +55,7 @@ def schema_document():
     from ai.serializers import TaskCreateSerializer, TaskSerializer
     from ai.agent_views import CreateSerializer, MessageSerializer
     from ai.knowledge.views import SearchInput
+    from ai.workflows.views import ConfirmInput
 
     ref = lambda name: {'$ref': '#/components/schemas/' + name}
     wrap = lambda data: {'type': 'object', 'properties': {
@@ -75,6 +76,21 @@ def schema_document():
                'ConversationCreate': serializer_schema(CreateSerializer()),
                'MessageCreate': serializer_schema(MessageSerializer()),
                'KnowledgeQuery': {key: value for key, value in serializer_schema(SearchInput()).items()}}
+    schemas['ScenarioConfirmation'] = serializer_schema(ConfirmInput())
+    schemas['ScenarioConfirmation'].update(additionalProperties=False)
+    schemas['ScenarioConfirmation']['properties']['fields'] = {
+        'type': 'object', 'description': '按任务 output_fields 定义提交全部确认字段；关联资料传原系统 ID，明细传对象数组。'}
+    schemas['ScenarioConfirmation']['properties']['execute'].update(default=True)
+    business_token = {'type': 'string', 'maxLength': 8192, 'writeOnly': True,
+                      'description': '当前外部用户的原系统 access token；由可信后端传入，不入库。不是本服务的系统令牌。'}
+    schemas['ScenarioConfirmation']['properties']['business_token'] = business_token
+    schemas['ScenarioExecution'] = {'type': 'object', 'required': ['task_id', 'status'], 'properties': {
+        'task_id': {'type': 'string', 'format': 'uuid'},
+        'status': {'type': 'string', 'enum': ['awaiting_confirmation', 'confirmed', 'executing', 'succeeded', 'unknown']},
+        'result': {'type': 'object', 'properties': {'id': {}}},
+        'error_code': {'type': 'string'}, 'message': {'type': 'string'},
+        'created_at': {'type': 'string', 'format': 'date-time'},
+        'finished_at': {'type': 'string', 'format': 'date-time', 'nullable': True}}}
     schemas['TaskCreate']['properties']['scenario'].update(maxLength=50, pattern='^[a-z][a-z0-9_]{0,49}$')
     schemas['Conversation'] = {'type': 'object', 'properties': {
         'id': {'type': 'string', 'format': 'uuid'}, 'title': {'type': 'string'},
@@ -145,7 +161,20 @@ def schema_document():
               description='pending/running/cancelling 继续查询；succeeded/failed/cancelled/timed_out 为终态。HTTP 200 不代表任务成功。')
     deleted = {'type': 'object', 'properties': {'deleted': {'type': 'boolean'}}}
     operation('/api/ai/tasks/{task_id}/', 'delete', '删除终态任务', '分析任务', 'analysis', deleted,
-              description='不删除原业务附件。活动任务返回 409。')
+              description='不删除原业务附件。活动任务或已有业务确认/执行记录的任务返回 409。')
+    for path, title, body in (
+        ('confirm', '提交用户确认的业务字段', ref('ScenarioConfirmation')),
+        ('execution', '执行已确认的业务新增', {'type': 'object', 'required': ['business_token'],
+             'additionalProperties': False, 'properties': {'business_token': business_token}}),
+    ):
+        op = operation('/api/ai/tasks/{task_id}/' + path + '/', 'post', title, '业务场景',
+            'analysis + scenarios:execute（需管理员显式授予）', ref('ScenarioExecution'), body,
+            description='仅当前外部用户自己的业务场景任务。confirm 默认立即执行；execute=false 先保存确认结果。'
+            '相同任务、相同确认字段幂等复用，不同字段返回 409。confirmed 表示尚未新增；succeeded 才表示已获取新增记录 ID。'
+            'executing/unknown 禁止重复新增；unknown 请先核实原系统结果。HTTP 200/result=1 只表示请求处理完成。')
+        op['responses']['202'] = {**op['responses']['200'], 'description': '业务执行尚在进行，请读取执行状态。'}
+    operation('/api/ai/tasks/{task_id}/execution/', 'get', '查询业务确认及执行状态', '业务场景', 'analysis',
+              ref('ScenarioExecution'), description='提取成功与业务新增成功是两个状态；尚未确认时返回 awaiting_confirmation。')
     operation('/api/ai/tasks/{task_id}/cancel/', 'post', '请求取消任务', '分析任务', 'analysis', ref('Task'))
     operation('/api/ai/tasks/{task_id}/retry/', 'post', '创建人工重试任务', '分析任务', 'analysis', ref('Task'),
               {'type': 'object', 'required': ['idempotency_key'], 'properties': {
@@ -186,7 +215,7 @@ def schema_document():
             **{str(code): {'description': '认证协议错误或入口保护拒绝；响应头仍带 X-Request-ID。'} for code in (400, 401, 413, 415, 429, 503)}}}}
     return {'openapi': '3.0.3', 'info': {'title': 'NEOPM AI · 对外业务接口', 'version': '1.0.0',
              'description': '系统凭证只开放已登记业务能力。普通接入无需 AI 内部租户 ID。统一错误带 request_id；令牌端点保留认证协议格式。'},
-            'servers': [{'url': '/'}], 'tags': [{'name': name} for name in ('接入', '分析任务', '助手会话', '知识检索')],
+            'servers': [{'url': '/'}], 'tags': [{'name': name} for name in ('接入', '分析任务', '业务场景', '助手会话', '知识检索')],
             'paths': paths, 'components': {'schemas': schemas, 'securitySchemes': {
                 'ClientBasic': {'type': 'http', 'scheme': 'basic'}, 'SystemBearer': {'type': 'http', 'scheme': 'bearer', 'bearerFormat': 'JWT'}},
                 'responses': {'Error': {'description': '统一错误；code 是业务错误标识，details 为字段错误。',

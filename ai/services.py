@@ -370,6 +370,9 @@ def run_task(task_id):
                 return defer_task(task, state, 0)
             raise
         result = validate_output(task.scenario, content, context['sources'], definition)
+        if definition.get('workflow'):
+            from .workflows.data import extraction_result
+            result = extraction_result(definition, result, task.tenant_id)
         finish_task(task.pk, AnalysisTask.SUCCEEDED, result=result)
         task.refresh_from_db()
         if task.status == AnalysisTask.SUCCEEDED and task.execution_state['switched']:
@@ -511,6 +514,10 @@ def recover_expired():
                     error_message='AI 任务超时，外部执行结果及费用可能未知。')
     CallAttempt.objects.filter(status='running', deadline_at__lte=now).update(
         status='unknown', error_code='worker_timeout', finished_at=now)
+    from .models import ScenarioExecution
+    ScenarioExecution.objects.filter(status='executing', started_at__lt=now - timedelta(minutes=5)).update(
+        status='unknown', error_code='business_result_unknown', finished_at=now,
+        error_message='业务执行超时或进程中断，请核实原系统结果；不会自动重复新增。')
     # 只恢复已经提交等待意图的任务；执行中及 unknown 调用绝不重放。
     waiting = AnalysisTask.objects.filter(status=AnalysisTask.PENDING, stage='retry_wait')
     for task in waiting.iterator():
@@ -528,7 +535,12 @@ def cleanup(days=None):
     AnalysisTask.objects.filter(status__in=AnalysisTask.TERMINAL, finished_at__lt=input_cutoff).update(encrypted_input='')
     cutoff = timezone.now() - timedelta(days=days or integer('RESULT_RETENTION_DAYS', 90))
     # 仅删除 AI 自有记录，不删除业务附件；调用记录继续保留不含正文的用量。
-    tasks = AnalysisTask.objects.filter(status__in=AnalysisTask.TERMINAL, finished_at__lt=cutoff)
+    from .models import ScenarioExecution
+    ScenarioExecution.objects.filter(created_at__lt=cutoff).exclude(status='executing').update(encrypted_fields='')
+    AnalysisTask.objects.filter(status__in=AnalysisTask.TERMINAL, finished_at__lt=cutoff,
+                                business_execution__isnull=False).update(result=None)
+    tasks = AnalysisTask.objects.filter(status__in=AnalysisTask.TERMINAL, finished_at__lt=cutoff,
+                                       business_execution__isnull=True)
     count = tasks.count()
     tasks.delete()
     log_cutoff = timezone.now() - timedelta(days=integer('USAGE_RETENTION_DAYS', 180))
