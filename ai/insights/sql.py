@@ -4,7 +4,31 @@ from sqlglot import exp
 from sqlglot.optimizer.scope import traverse_scope
 from ai.errors import AIError
 
-SAFE_FUNCTIONS = set('COUNT SUM AVG MIN MAX COALESCE NULLIF ABS ROUND CEIL FLOOR LOWER UPPER LENGTH CHAR_LENGTH CONCAT CONCAT_WS SUBSTRING TRIM LTRIM RTRIM REPLACE DATE_TRUNC TIMESTAMP_TRUNC EXTRACT CURRENT_DATE CURRENT_TIMESTAMP CURRENT_TIME NOW TO_CHAR TO_DATE TO_TIMESTAMP CAST TRY_CAST CASE IF ROW_NUMBER RANK DENSE_RANK LAG LEAD FIRST_VALUE LAST_VALUE GREATEST LEAST STDDEV STDDEV_POP STDDEV_SAMP VARIANCE VAR_POP VAR_SAMP ARRAY_AGG STRING_AGG GROUP_CONCAT ANONYMOUS'.split()) - {'ANONYMOUS'}
+# Ordinary query functions need no registration, including SQLGlot's normalized
+# function names. This denylist supplements, rather than replaces, the read-only
+# role/transaction and pg_catalog-only search_path in database.connect(). Keep
+# qualified functions forbidden so public/extension functions cannot bypass it.
+BLOCKED_FUNCTIONS = {
+    'SET_CONFIG', 'NEXTVAL', 'SETVAL',
+    'DBLINK', 'LOREAD', 'LOWRITE', 'LO_OPEN', 'LO_CLOSE', 'LO_CREAT',
+    'LO_CREATE', 'LO_UNLINK', 'LO_IMPORT', 'LO_EXPORT', 'LO_FROM_BYTEA',
+    'LO_GET', 'LO_PUT', 'LO_LSEEK', 'LO_LSEEK64', 'LO_TELL', 'LO_TELL64',
+    'LO_TRUNCATE', 'LO_TRUNCATE64',
+    'PG_CANCEL_BACKEND', 'PG_TERMINATE_BACKEND', 'PG_RELOAD_CONF', 'PG_NOTIFY',
+    'PG_ROTATE_LOGFILE', 'PG_PROMOTE', 'PG_SWITCH_WAL', 'PG_SWITCH_XLOG',
+    'PG_CREATE_RESTORE_POINT', 'PG_EXPORT_SNAPSHOT',
+    'PG_LOG_BACKEND_MEMORY_CONTEXTS', 'PG_LOG_STANDBY_SNAPSHOT',
+}
+BLOCKED_FUNCTION_PREFIXES = (
+    'DBLINK_', 'PG_SLEEP', 'PG_ADVISORY_', 'PG_TRY_ADVISORY_',
+    'PG_READ_', 'PG_WRITE_', 'PG_LS_', 'PG_STAT_FILE',
+    'PG_FILE_', 'PG_LOGDIR_', 'PG_BACKUP_', 'PG_START_BACKUP', 'PG_STOP_BACKUP',
+    'PG_WAL_REPLAY_', 'PG_XLOG_REPLAY_', 'PG_REPLICATION_',
+    'PG_CREATE_', 'PG_DROP_', 'PG_COPY_', 'PG_SYNC_', 'PG_REPLSLOT_',
+    'PG_LOGICAL_', 'PG_STAT_RESET', 'PG_REWIND_',
+    # These execute SQL strings or read relations outside the AST table checks.
+    'QUERY_TO_', 'TABLE_TO_', 'SCHEMA_TO_', 'DATABASE_TO_', 'CURSOR_TO_',
+)
 SAFE_TYPES = {'INT','BIGINT','SMALLINT','DECIMAL','FLOAT','DOUBLE','BOOLEAN','TEXT','VARCHAR','CHAR','DATE','TIMESTAMP','TIMESTAMPTZ','TIME','INTERVAL'}
 
 
@@ -31,11 +55,10 @@ def validate(statement, source, maximum=200):
                 reject()
             if isinstance(node, exp.Dot) and isinstance(node.expression, exp.Func):
                 reject()
-            # SQLGlot also models boolean connectors as Func nodes. They are
-            # operators, not calls subject to the function allowlist.
+            # Match parsed function calls, never keywords in string literals.
             if isinstance(node, exp.Func) and not isinstance(node, (exp.And, exp.Or)):
                 name = node.name.upper() if isinstance(node, exp.Anonymous) else node.sql_name()
-                if name not in SAFE_FUNCTIONS:
+                if name in BLOCKED_FUNCTIONS or name.startswith(BLOCKED_FUNCTION_PREFIXES):
                     reject()
             if isinstance(node, exp.DataType) and node.this.value not in SAFE_TYPES:
                 reject()

@@ -21,7 +21,6 @@ MAX_BYTES = 8 * 1024 * 1024
 
 
 def event_data(timestamp, line, labels, system):
-    """外部记录只用于展示，绝不导入 AI 数据表或当作 AI 租户资料。"""
     if not str(timestamp).isdigit() or len(str(timestamp)) > 20 or not isinstance(line, str):
         raise ValueError('invalid_log')
     stamp = int(timestamp)
@@ -58,7 +57,9 @@ def event_data(timestamp, line, labels, system):
 def _matches(event, values):
     if values.get('q') and values['q'].casefold() not in json.dumps(event['payload'], ensure_ascii=False).casefold():
         return False
-    for key in ('level', 'category', 'service', 'request_id', 'task_id'):
+    # External systems have no shared category taxonomy. Preserve their category
+    # for display, but never hide records based on AI-specific categories.
+    for key in ('level', 'service', 'request_id', 'task_id'):
         if values.get(key) and str(values[key]) != str(event.get(key)):
             return False
     return not values.get('problems') or event['level'] in ('WARNING', 'ERROR', 'CRITICAL')
@@ -183,19 +184,19 @@ def decode_stream(body, truncated):
     return [(name, bytes(streams[key])) for key, name in [(1, 'stdout'), (2, 'stderr')]], truncated
 
 
-def read_docker(source, values, start, end, limit=100):
+def read_docker(source, values, start, end, limit=100, offset=0):
     client = DockerClient()
-    containers = selected_containers(source, client.containers())
+    containers = sorted(selected_containers(source, client.containers()), key=lambda row: row['id'])
     if not containers:
         raise DockerSourceError('未找到该来源的容器，请检查 Compose 项目或容器选择，并确认容器尚未删除。')
+    if values.get('service'):
+        containers = [row for row in containers if values['service'] == (row['service'] or row['name'])]
     truncated = len(containers) > MAX_CONTAINERS
     items, read_bytes, scanned = [], 0, 0
     for container in containers[:MAX_CONTAINERS]:
         if read_bytes >= MAX_BYTES or time.monotonic() >= client.deadline:
             truncated = True
             break
-        if values.get('service') and values['service'] != (container['service'] or container['name']):
-            continue
         params = {'stdout': 'true', 'stderr': 'true', 'timestamps': 'true', 'follow': 'false',
             'since': str(int(start.timestamp())), 'until': str(int(end.timestamp()) + 1), 'tail': str(TAIL)}
         body, cut = client.get(client.api_path('/containers/' + container['id'] + '/logs'), params,
@@ -240,6 +241,7 @@ def read_docker(source, values, start, end, limit=100):
                 append(pending)
         truncated |= line_count >= TAIL
     items.sort(key=lambda item: int(item['timestamp']), reverse=True)
-    return {'items': items[:limit], 'has_more': len(items) > limit, 'scan_truncated': bool(truncated),
+    return {'items': items[offset:offset + limit], 'has_more': len(items) > offset + limit,
+            'matched_count': len(items), 'scan_truncated': bool(truncated),
             'scanned_containers': scanned, 'matched_containers': len(containers), 'read_bytes': read_bytes,
             'timestamp_note': '时间来自 Docker；只能查看容器日志驱动当前保留的记录。'}
