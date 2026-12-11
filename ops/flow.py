@@ -10,11 +10,6 @@ STEPS = {
     'knowledge.search.succeeded': ('business', 'knowledge', '知识检索完成', '知识检索完成'),
     'knowledge.search.failed': ('business', 'knowledge', '知识检索失败', '知识检索失败'),
 
-    'contract.simulation.started': ('business', 'simulation', '模拟保存开始', '开始模拟合同保存'),
-    'contract.simulation.master': ('business', 'simulation', '模拟主表写入', '模拟合同主表已写入，等待事务提交'),
-    'contract.simulation.terms': ('business', 'simulation', '模拟条款写入', '模拟合同条款已写入，等待事务提交'),
-    'contract.simulation.succeeded': ('business', 'simulation', '模拟保存成功', '模拟合同主从保存成功'),
-    'contract.simulation.failed': ('business', 'simulation', '模拟保存失败', '模拟合同保存失败，本次写入已回滚'),
     'agent.run.started': ('business', 'agent', '助手开始处理', '助手开始本轮处理'),
     'agent.run.succeeded': ('business', 'agent', '助手处理成功', '助手本轮处理成功'),
     'agent.run.failed': ('business', 'agent', '助手处理失败', '助手本轮处理失败'),

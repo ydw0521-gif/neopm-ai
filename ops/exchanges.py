@@ -168,7 +168,7 @@ def http_exchange(request, response):
     elif response.status_code >= 400:
         incoming['body'] = '[未授权或非结构化响应，未采集正文]'
     if request.path_info.startswith('/api/ai/contracts/'):
-        # 合同草稿含银行账户和完整付款条款，只记录接口、状态和追踪上下文。
+        # 合同提取可能涉及银行账户和付款条款，只记录接口、状态和追踪上下文。
         outgoing['body'] = '[合同填单正文不采集]'
         incoming['body'] = '[合同填单正文不采集]'
     if request.path_info.startswith(('/api/ai/tasks/', '/api/ai/agent/', '/api/ai/knowledge/', '/api/ai/insights/',

@@ -23,7 +23,7 @@ INTEGER_KEYS = {'configuration_id', 'duration_ms', 'input_tokens', 'output_token
                 'file_index', 'segment_count', 'recognized_count', 'review_count', 'retry_count'}
 TOKEN_KEYS = {'scenario', 'stage', 'status', 'error_code', 'finish_reason', 'method', 'failed_step',
               'tool_name', 'tool_module', 'task_status'}
-UUID_KEYS = {'attempt_id', 'conversation_id', 'agent_run_id', 'tool_call_id', 'draft_id', 'attachment_id', 'knowledge_base_id', 'document_id', 'version_id'}
+UUID_KEYS = {'attempt_id', 'conversation_id', 'agent_run_id', 'tool_call_id', 'attachment_id', 'knowledge_base_id', 'document_id', 'version_id'}
 SOURCES = {'web', 'worker', 'model', 'system', 'maintenance'}
 
 
